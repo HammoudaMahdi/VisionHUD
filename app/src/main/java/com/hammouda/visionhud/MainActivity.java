@@ -73,9 +73,9 @@ public class MainActivity extends AppCompatActivity {
     private final ActivityResultLauncher<Intent> destinationSearch = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 searchInProgress = false;
-                if (stage != SEARCH_DESTINATION) return;
+                if (this.stage != SEARCH_DESTINATION) return;
                 if (result.getResultCode() != RESULT_OK || result.getData() == null) {
-                    stage = CHOOSE_MODE;
+                    this.stage = CHOOSE_MODE;
                     renderStage();
                     return;
                 }

@@ -68,7 +68,13 @@ public class MainActivity extends AppCompatActivity {
     private SharedPreferences prefs;
     private long lastZeroFix = -1;
     private int zeroSamples;
-    private static final GeoCoordinates DEMO_ORIGIN = new GeoCoordinates(48.1374, 11.5755);
+    private static final double DEMO_LATITUDE = 48.1374;
+    private static final double DEMO_LONGITUDE = 11.5755;
+
+    // Create native HERE objects only after initializeHere() succeeds.
+    private GeoCoordinates demoOrigin() {
+        return new GeoCoordinates(DEMO_LATITUDE, DEMO_LONGITUDE);
+    }
     private GeoCoordinates destination;
     private String destinationName = "";
     private SearchEngine searchEngine;
@@ -473,7 +479,7 @@ public class MainActivity extends AppCompatActivity {
         SearchOptions options = new SearchOptions();
         options.languageCode = LanguageCode.DE_DE;
         options.maxItems = 6;
-        TextQuery textQuery = new TextQuery(query, new TextQuery.Area(DEMO_ORIGIN));
+        TextQuery textQuery = new TextQuery(query, new TextQuery.Area(demoOrigin()));
         searchEngine.searchByText(textQuery, options, (error, places) -> {
             if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION || request != searchGeneration) return;
             results.removeAllViews();
@@ -564,7 +570,7 @@ public class MainActivity extends AppCompatActivity {
         routeAttempted = true;
         routePending = true;
         int generation = ++routeGeneration;
-        routingEngine.calculateRoute(Arrays.asList(new Waypoint(DEMO_ORIGIN), new Waypoint(destination)),
+        routingEngine.calculateRoute(Arrays.asList(new Waypoint(demoOrigin()), new Waypoint(destination)),
                 new RoutingOptions(), (error, routes) -> {
                     if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
                     routePending = false;

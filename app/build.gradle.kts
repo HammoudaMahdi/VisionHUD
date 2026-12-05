@@ -23,7 +23,8 @@ android {
         applicationId = "com.hammouda.visionhud"
         minSdk = 26
         targetSdk = 37
-        manifestPlaceholders["MAPS_API_KEY"] = localConfig.getProperty("MAPS_API_KEY", "")
+        manifestPlaceholders["HERE_ACCESS_KEY_ID"] = localConfig.getProperty("HERE_ACCESS_KEY_ID", "")
+        manifestPlaceholders["HERE_ACCESS_KEY_SECRET"] = localConfig.getProperty("HERE_ACCESS_KEY_SECRET", "")
         versionCode = 1
         versionName = "1.0"
 
@@ -45,8 +46,7 @@ android {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-maps:19.2.0")
-    implementation("com.google.android.libraries.places:places:5.2.0")
+    implementation(files("libs/here-sdk-explore.aar"))
     implementation(libs.activity.ktx)
     implementation(libs.appcompat)
     implementation(libs.constraintlayout)

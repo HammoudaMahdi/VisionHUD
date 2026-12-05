@@ -15,8 +15,10 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.VisionHUD">
-        <meta-data android:name="com.google.android.geo.API_KEY"
-            android:value="${MAPS_API_KEY}" />
+        <meta-data android:name="visionhud.HERE_ACCESS_KEY_ID"
+            android:value="${HERE_ACCESS_KEY_ID}" />
+        <meta-data android:name="visionhud.HERE_ACCESS_KEY_SECRET"
+            android:value="${HERE_ACCESS_KEY_SECRET}" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

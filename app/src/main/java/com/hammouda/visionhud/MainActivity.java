@@ -19,7 +19,6 @@ import com.here.sdk.mapview.*;
 import com.here.sdk.search.*;
 import com.here.sdk.routing.*;
 import java.util.Arrays;
-import java.util.Locale;
 import android.content.pm.ApplicationInfo;
 import android.widget.Toast;
 import android.content.SharedPreferences;
@@ -80,6 +79,7 @@ public class MainActivity extends AppCompatActivity {
     private SearchEngine searchEngine;
     private RoutingEngine routingEngine;
     private MapView hereMap;
+    private boolean mapSceneReady;
     private Route route;
     private boolean routePending;
     private boolean routeAttempted;
@@ -164,8 +164,15 @@ public class MainActivity extends AppCompatActivity {
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
             destinationName = state.getString("destinationName", "");
-            if (state.containsKey("destinationLat")) destination = new GeoCoordinates(
-                    state.getDouble("destinationLat"), state.getDouble("destinationLng"));
+            if (state.containsKey("destinationLat")) {
+                if (initializeHere()) {
+                    destination = new GeoCoordinates(state.getDouble("destinationLat"),
+                            state.getDouble("destinationLng"));
+                } else {
+                    stage = SEARCH_DESTINATION;
+                    destinationName = "";
+                }
+            }
             renderStage();
         }
     }
@@ -183,7 +190,8 @@ public class MainActivity extends AppCompatActivity {
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
-        else stage = mirrored ? ASK_ORIENTATION : ASK_SESSION_MIRROR;
+        else stage = mirrored ? CHOOSE_MODE : ASK_SESSION_MIRROR;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         renderStage();
     }
 
@@ -327,10 +335,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void selectOrientation(boolean landscape) {
-        stage = CHOOSE_MODE;
+        stage = HUD;
         setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        renderStage();
+        openHud();
     }
 
     private void saveBrightness(boolean enabled) {
@@ -356,7 +364,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void selectMirror(boolean enabled) {
         mirrored = enabled;
-        stage = ASK_ORIENTATION;
+        stage = CHOOSE_MODE;
         renderStage();
     }
 
@@ -396,11 +404,8 @@ public class MainActivity extends AppCompatActivity {
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
                     mode = choice;
-                    if (mode == SPEED) openHud();
-                    else {
-                        stage = SEARCH_DESTINATION;
-                        renderStage();
-                    }
+                    stage = mode == SPEED ? ASK_ORIENTATION : SEARCH_DESTINATION;
+                    renderStage();
                 });
             }
         }
@@ -506,7 +511,8 @@ public class MainActivity extends AppCompatActivity {
                     route = null;
                     routeAttempted = false;
                     routePending = false;
-                    openHud();
+                    stage = ASK_ORIENTATION;
+                    renderStage();
                 });
             }
         });
@@ -536,15 +542,19 @@ public class MainActivity extends AppCompatActivity {
         TextView message = findViewById(R.id.map_message);
         container.setVisibility(View.GONE);
         message.setVisibility(View.VISIBLE);
-        message.setScaleX(mirrored ? -1f : 1f);
+        mapPanel.setScaleX(mirrored ? -1f : 1f);
+        message.setScaleX(1f);
         if (mode == SPEED) return;
         if (destination == null || !initializeHere()) {
             message.setText("Karte nicht verfügbar");
             return;
         }
-        message.setText(destinationName + "\nRoutenvorschau ab München Zentrum");
-        if (!mirrored && hereMap == null) {
-            MapView map = new MapView(this);
+        message.setText("Karte wird geladen …");
+        container.setVisibility(View.VISIBLE);
+        if (hereMap == null) {
+            MapViewOptions options = new MapViewOptions();
+            options.renderMode = MapRenderMode.TEXTURE;
+            MapView map = new MapView(this, options);
             hereMap = map;
             container.addView(map, new FrameLayout.LayoutParams(-1, -1));
             map.onCreate(null);
@@ -556,16 +566,17 @@ public class MainActivity extends AppCompatActivity {
                     message.setText("Karte konnte nicht geladen werden: " + error.name());
                     return;
                 }
+                mapSceneReady = true;
                 container.setVisibility(View.VISIBLE);
-                message.setVisibility(View.GONE);
+                if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
                 map.getCamera().lookAt(destination, new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 3000));
                 if (route != null) drawRoute(map, route);
             });
         }
-        if (route != null) {
-            if (mirrored) showRouteSummary();
-            return;
+        if (mapSceneReady && (!routeAttempted || routePending || route != null)) {
+            message.setVisibility(View.GONE);
         }
+        if (route != null) return;
         if (routePending || routeAttempted) return;
         routeAttempted = true;
         routePending = true;
@@ -575,14 +586,12 @@ public class MainActivity extends AppCompatActivity {
                     if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
                     routePending = false;
                     if (error != null || routes == null || routes.isEmpty()) {
-                        container.setVisibility(View.GONE);
                         message.setVisibility(View.VISIBLE);
                         message.setText("Keine Route verfügbar" + (error == null ? "" : "\n" + error.name()));
                         return;
                     }
                     route = routes.get(0);
-                    if (mirrored) showRouteSummary();
-                    else if (hereMap != null && container.getVisibility() == View.VISIBLE) drawRoute(hereMap, route);
+                    if (hereMap != null && mapSceneReady) drawRoute(hereMap, route);
                 });
     }
 
@@ -601,15 +610,8 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void showRouteSummary() {
-        TextView message = findViewById(R.id.map_message);
-        message.setText(String.format(Locale.GERMANY,
-                "%s\n%.1f km · %d min\nTeststart München Zentrum\nHERE · Routenvorschau, keine Zielführung",
-                destinationName, route.getLengthInMeters() / 1000.0,
-                Math.round(route.getDuration().getSeconds() / 60.0)));
-    }
-
     private void destroyMap() {
+        mapSceneReady = false;
         if (hereMap == null) return;
         if (resumed) hereMap.onPause();
         FrameLayout container = findViewById(R.id.map_container);

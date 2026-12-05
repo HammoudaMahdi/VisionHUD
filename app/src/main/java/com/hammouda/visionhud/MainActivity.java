@@ -5,6 +5,23 @@
 package com.hammouda.visionhud;
 
 import android.Manifest;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.widget.Toast;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import com.google.android.gms.maps.CameraUpdateFactory;
+import com.google.android.gms.maps.SupportMapFragment;
+import com.google.android.gms.maps.model.LatLng;
+import com.google.android.gms.maps.model.MarkerOptions;
+import com.google.android.gms.maps.model.MapStyleOptions;
+import com.google.android.libraries.places.api.Places;
+import com.google.android.libraries.places.api.model.AutocompletePrediction;
+import com.google.android.libraries.places.api.model.AutocompleteSessionToken;
+import com.google.android.libraries.places.api.model.Place;
+import com.google.android.libraries.places.api.net.FetchPlaceRequest;
+import com.google.android.libraries.places.widget.PlaceAutocomplete;
+import java.util.Collections;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ActivityInfo;
@@ -45,10 +62,25 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_LOCATION = 100;
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
-            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5;
+            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
+    private long lastZeroFix = -1;
+    private int zeroSamples;
+    private LatLng destination;
+    private boolean searchInProgress;
+    private final ActivityResultLauncher<Intent> destinationSearch = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                searchInProgress = false;
+                if (stage != SEARCH_DESTINATION) return;
+                if (result.getResultCode() != RESULT_OK || result.getData() == null) {
+                    stage = CHOOSE_MODE;
+                    renderStage();
+                    return;
+                }
+                resolveDestination(result.getData());
+            });
     private int stage, mode = SPEED;
     private boolean mirrored, requestingPermission, listening, restartSession;
     private AlertDialog dialog;
@@ -60,7 +92,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final LocationListener listener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
-            if (!listening || stage != HUD || !showsSpeed()) return;
+            if (!listening || stage != HUD) return;
             long ageMs = (SystemClock.elapsedRealtimeNanos()
                     - location.getElapsedRealtimeNanos()) / 1000000L;
             if (!location.hasSpeed() || ageMs < 0 || ageMs >= FIX_TIMEOUT_MS
@@ -68,6 +100,17 @@ public class MainActivity extends AppCompatActivity {
                 showUnavailable("Keine aktuellen GPS-Daten");
                 return;
             }
+            boolean zero = location.getSpeed() == 0f;
+            if (zero) {
+                long fix = location.getElapsedRealtimeNanos() / 1000000L;
+                if (lastZeroFix < 0 || fix - lastZeroFix > FIX_TIMEOUT_MS) zeroSamples = 0;
+                if (fix > lastZeroFix) zeroSamples++;
+                lastZeroFix = fix;
+            } else {
+                lastZeroFix = -1;
+                zeroSamples = 0;
+            }
+            updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
             handler.removeCallbacks(expireFix);
@@ -104,7 +147,9 @@ public class MainActivity extends AppCompatActivity {
         speedValue = findViewById(R.id.speed_value);
         speedStatus = findViewById(R.id.speed_status);
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
-        findViewById(R.id.change_mode).setOnClickListener(v -> beginSession());
+        findViewById(R.id.change_mode).setOnClickListener(v -> {
+            if (canChangeMode()) beginSession();
+        });
         applyBrightness();
         if (state == null) {
             beginSession();
@@ -113,12 +158,16 @@ public class MainActivity extends AppCompatActivity {
             mode = state.getInt("mode", SPEED);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
+            searchInProgress = state.getBoolean("searchInProgress");
+            if (state.containsKey("destinationLat")) destination = new LatLng(
+                    state.getDouble("destinationLat"), state.getDouble("destinationLng"));
             renderStage();
         }
     }
 
     private void beginSession() {
         stopLocation();
+        destination = null;
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
@@ -156,6 +205,9 @@ public class MainActivity extends AppCompatActivity {
             case ASK_ORIENTATION:
                 ask("Querformat", "Möchtest du für das volle VisionHUD-Erlebnis das Querformat aktivieren?",
                         () -> selectOrientation(true), () -> selectOrientation(false));
+                break;
+            case SEARCH_DESTINATION:
+                if (!searchInProgress) showDestinationPrompt();
                 break;
             case CHOOSE_MODE:
                 showModePicker();
@@ -300,8 +352,8 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout content = newDialogContent("DISPLAY / INHALTE",
                 "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
         String[] titles = {"Google Maps", "Maps + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
-        String[] subtitles = {"Kartenvorschau – noch ohne Navigation",
-                "Kartenvorschau mit GPS-Geschwindigkeit",
+        String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
+                "Zielsuche und GPS-Geschwindigkeit",
                 "GPS-basierte Geschwindigkeitsanzeige",
                 "Wird demnächst verfügbar sein"};
         String[] numbers = {"01", "02", "03", "04"};
@@ -332,13 +384,142 @@ public class MainActivity extends AppCompatActivity {
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
                     mode = choice;
-                    stage = HUD;
-                    renderStage();
-                    if (showsSpeed()) requestSpeedAccess();
+                    if (mode == SPEED) openHud();
+                    else {
+                        stage = SEARCH_DESTINATION;
+                        renderStage();
+                    }
                 });
             }
         }
         showCustomDialog(content);
+    }
+
+    private void showDestinationPrompt() {
+        LinearLayout content = newDialogContent("NAVIGATION",
+                "Wohin?", "Suche nach einer Adresse oder einem Ort.");
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        content.addView(actions);
+        addAction(actions, "Zurück", false, () -> {
+            stage = CHOOSE_MODE;
+            renderStage();
+        });
+        addAction(actions, "Ziel suchen", true, this::launchDestinationSearch);
+        showCustomDialog(content);
+    }
+
+    private String mapsKey() {
+        try {
+            ApplicationInfo info = getPackageManager().getApplicationInfo(
+                    getPackageName(), PackageManager.GET_META_DATA);
+            return info.metaData == null ? "" : info.metaData.getString("com.google.android.geo.API_KEY", "");
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
+    private void launchDestinationSearch() {
+        String key = mapsKey();
+        if (key.trim().isEmpty()) {
+            Toast.makeText(this, "Google Maps ist noch nicht konfiguriert.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            if (!Places.isInitialized()) Places.initializeWithNewPlacesApiEnabled(getApplicationContext(), key);
+            Intent intent = new PlaceAutocomplete.IntentBuilder().build(this);
+            searchInProgress = true;
+            if (dialog != null) { dialog.dismiss(); dialog = null; }
+            destinationSearch.launch(intent);
+        } catch (RuntimeException e) {
+            searchInProgress = false;
+            Toast.makeText(this, "Zielsuche konnte nicht geöffnet werden.", Toast.LENGTH_LONG).show();
+            renderStage();
+        }
+    }
+
+    private void resolveDestination(Intent data) {
+        AutocompletePrediction prediction = PlaceAutocomplete.getPredictionFromIntent(data);
+        if (prediction == null) {
+            stage = CHOOSE_MODE;
+            renderStage();
+            return;
+        }
+        AutocompleteSessionToken token = PlaceAutocomplete.getSessionTokenFromIntent(data);
+        FetchPlaceRequest.Builder request = FetchPlaceRequest.builder(prediction.getPlaceId(),
+                Collections.singletonList(Place.Field.LOCATION));
+        if (token != null) request.setSessionToken(token);
+        Places.createClient(this).fetchPlace(request.build()).addOnSuccessListener(response -> {
+            if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION) return;
+            destination = response.getPlace().getLocation();
+            if (destination == null) {
+                destinationError();
+                return;
+            }
+            openHud();
+        }).addOnFailureListener(error -> {
+            if (!isFinishing() && !isDestroyed() && stage == SEARCH_DESTINATION) destinationError();
+        });
+    }
+
+    private void destinationError() {
+        Toast.makeText(this, "Ziel konnte nicht geladen werden. Bitte erneut suchen.", Toast.LENGTH_LONG).show();
+        renderStage();
+    }
+
+    private void openHud() {
+        stage = HUD;
+        renderStage();
+        requestSpeedAccess();
+    }
+
+    private boolean canChangeMode() {
+        long age = SystemClock.elapsedRealtime() - lastZeroFix;
+        return stage == HUD && listening && lastZeroFix >= 0 && age >= 0
+                && age < FIX_TIMEOUT_MS && zeroSamples >= 2;
+    }
+
+    private void updateModeButton() {
+        View button = findViewById(R.id.change_mode);
+        boolean enabled = canChangeMode();
+        button.setEnabled(enabled);
+        button.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
+    }
+
+    private void renderMapPreview() {
+        View container = findViewById(R.id.map_container);
+        TextView message = findViewById(R.id.map_message);
+        container.setVisibility(View.GONE);
+        message.setVisibility(View.VISIBLE);
+        message.setScaleX(mirrored ? -1f : 1f);
+        if (mode == SPEED) return;
+        if (destination == null || mapsKey().trim().isEmpty()) {
+            message.setText("Kein Ziel verfügbar");
+            return;
+        }
+        // Keep the Google map and its provider attribution in their original orientation.
+        if (mirrored) {
+            message.setText("Ziel ausgewählt\nPHUD-Vorschau · keine Zielführung");
+            return;
+        }
+        message.setVisibility(View.GONE);
+        container.setVisibility(View.VISIBLE);
+        SupportMapFragment fragment = (SupportMapFragment) getSupportFragmentManager()
+                .findFragmentById(R.id.map_container);
+        if (fragment == null) {
+            fragment = SupportMapFragment.newInstance();
+            getSupportFragmentManager().beginTransaction()
+                    .add(R.id.map_container, fragment).commitNow();
+        }
+        fragment.getMapAsync(map -> {
+            if (isDestroyed() || stage != HUD || mirrored || mode == SPEED || destination == null) return;
+            map.clear();
+            map.getUiSettings().setAllGesturesEnabled(false);
+            map.getUiSettings().setMapToolbarEnabled(false);
+            map.setMapStyle(new MapStyleOptions("[{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#202833\"}]},{\"elementType\":\"labels.text.fill\",\"stylers\":[{\"color\":\"#c3cdd8\"}]},{\"elementType\":\"labels.text.stroke\",\"stylers\":[{\"color\":\"#17202a\"}]},{\"featureType\":\"road\",\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#53657a\"}]}]"));
+            map.addMarker(new MarkerOptions().position(destination));
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(destination, 15f));
+        });
     }
 
     private boolean showsSpeed() { return mode == SPEED || mode == MAP_SPEED; }
@@ -346,7 +527,8 @@ public class MainActivity extends AppCompatActivity {
     private void renderHud() {
         welcome.setVisibility(View.GONE);
         hud.setVisibility(View.VISIBLE);
-        hud.setScaleX(mirrored ? -1f : 1f);
+        hud.setScaleX(1f);
+        speedPanel.setScaleX(mirrored ? -1f : 1f);
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         ((LinearLayout) hud).setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         for (View panel : new View[]{mapPanel, speedPanel}) {
@@ -355,10 +537,11 @@ public class MainActivity extends AppCompatActivity {
         }
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
         speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
-        findViewById(R.id.change_mode).setVisibility(View.VISIBLE);
+        renderMapPreview();
+        updateModeButton();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         showUnavailable("Warte auf GPS-Signal");
-        if (showsSpeed()) startLocation();
+        startLocation();
     }
 
     private boolean hasFineLocation() {
@@ -378,7 +561,7 @@ public class MainActivity extends AppCompatActivity {
 
     @SuppressWarnings("MissingPermission")
     private void startLocation() {
-        if (listening || stage != HUD || !showsSpeed()) return;
+        if (listening || stage != HUD) return;
         if (!hasFineLocation()) {
             showUnavailable("Genauer Standort erforderlich");
             return;
@@ -402,6 +585,9 @@ public class MainActivity extends AppCompatActivity {
 
     private void showUnavailable(String message) {
         handler.removeCallbacks(expireFix);
+        lastZeroFix = -1;
+        zeroSamples = 0;
+        updateModeButton();
         speedValue.setText("—");
         speedStatus.setText(message);
     }
@@ -410,6 +596,9 @@ public class MainActivity extends AppCompatActivity {
         handler.removeCallbacks(expireFix);
         if (listening && locationManager != null) locationManager.removeUpdates(listener);
         listening = false;
+        lastZeroFix = -1;
+        zeroSamples = 0;
+        updateModeButton();
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions,
@@ -418,7 +607,7 @@ public class MainActivity extends AppCompatActivity {
         if (code != REQUEST_LOCATION) return;
         requestingPermission = false;
         restartSession = false;
-        if (stage != HUD || !showsSpeed()) return;
+        if (stage != HUD) return;
         if (hasFineLocation()) startLocation();
         else showUnavailable("Standortfreigabe fehlt");
     }
@@ -428,7 +617,7 @@ public class MainActivity extends AppCompatActivity {
         if (restartSession && !requestingPermission) {
             restartSession = false;
             beginSession();
-        } else if (stage == HUD && showsSpeed()) {
+        } else if (stage == HUD) {
             startLocation();
         }
     }
@@ -436,7 +625,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onStop() {
         restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission;
         stopLocation();
-        if (stage == HUD && showsSpeed()) showUnavailable("Warte auf GPS-Signal");
+        if (stage == HUD) showUnavailable("Warte auf GPS-Signal");
         super.onStop();
     }
 
@@ -445,6 +634,11 @@ public class MainActivity extends AppCompatActivity {
         out.putInt("mode", mode);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
+        out.putBoolean("searchInProgress", searchInProgress);
+        if (destination != null) {
+            out.putDouble("destinationLat", destination.latitude);
+            out.putDouble("destinationLng", destination.longitude);
+        }
         super.onSaveInstanceState(out);
     }
 

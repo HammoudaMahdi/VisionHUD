@@ -585,7 +585,7 @@ public class MainActivity extends AppCompatActivity {
             MapPolyline line = new MapPolyline(result.getGeometry(),
                     new MapPolyline.SolidRepresentation(
                             new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 8),
-                            Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
+                            com.here.sdk.core.Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
             map.getMapScene().addMapPolyline(line);
             map.getCamera().lookAt(result.getBoundingBox(), new GeoOrientationUpdate(null, null));
         } catch (Exception e) {
@@ -750,7 +750,7 @@ public class MainActivity extends AppCompatActivity {
         routeGeneration++;
         stopLocation();
         destroyMap();
-        if (searchEngine != null) searchEngine.dispose();
+        searchEngine = null;
         if (routingEngine != null) routingEngine.dispose();
         super.onDestroy();
     }

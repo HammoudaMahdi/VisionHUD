@@ -8,6 +8,22 @@
     android:orientation="vertical"
     android:background="#000000">
     <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:paddingTop="12dp"
+        android:paddingBottom="10dp"
+        android:text="V I S I O N H U D"
+        android:textColor="#9AC9FF"
+        android:fontFamily="sans-serif-medium"
+        android:textSize="11sp"/>
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:layout_marginStart="24dp"
+        android:layout_marginEnd="24dp"
+        android:background="#3988E8"/>
+    <TextView
         android:id="@+id/welcome"
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -15,7 +31,9 @@
         android:gravity="center"
         android:text="VisionHUD"
         android:textColor="#FFFFFF"
-        android:textSize="32sp"/>
+        android:fontFamily="sans-serif-light"
+        android:letterSpacing="0.05"
+        android:textSize="38sp"/>
     <LinearLayout
         android:id="@+id/hud"
         android:layout_width="match_parent"
@@ -23,6 +41,7 @@
         android:layout_weight="1"
         android:orientation="vertical"
         android:gravity="center"
+        android:padding="12dp"
         android:visibility="gone">
         <TextView
             android:id="@+id/map_panel"
@@ -30,8 +49,10 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:gravity="center"
+            android:padding="12dp"
             android:text="Google Maps\nIntegration noch nicht verfügbar"
-            android:textColor="#FFFFFF"
+            android:textColor="#C5D8F0"
+            android:fontFamily="sans-serif-light"
             android:textSize="20sp"/>
         <LinearLayout
             android:id="@+id/speed_panel"
@@ -42,24 +63,34 @@
             android:gravity="center">
             <TextView
                 android:id="@+id/speed_value"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="center"
+                android:maxLines="1"
+                android:autoSizeTextType="uniform"
+                android:autoSizeMinTextSize="42sp"
+                android:autoSizeMaxTextSize="100sp"
+                android:autoSizeStepGranularity="2sp"
                 android:text="—"
                 android:textColor="#FFFFFF"
-                android:textSize="80sp"
+                android:fontFamily="sans-serif-light"
+                android:textSize="100sp"
                 android:includeFontPadding="false"/>
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="km/h"
-                android:textColor="#FFFFFF"
-                android:textSize="20sp"/>
+                android:textColor="#A6CFFF"
+                android:fontFamily="sans-serif-medium"
+                android:textSize="18sp"/>
             <TextView
                 android:id="@+id/speed_status"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
                 android:textColor="#B0BEC5"
-                android:textSize="14sp"/>
+                android:textSize="13sp"/>
         </LinearLayout>
     </LinearLayout>
     <Button
@@ -67,6 +98,10 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="8dp"
+        android:backgroundTint="#24364B"
+        android:textColor="#FFFFFF"
+        android:textAllCaps="false"
         android:text="Modus ändern"
         android:visibility="gone"/>
 </LinearLayout>

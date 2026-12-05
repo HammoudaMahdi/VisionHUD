@@ -5,23 +5,23 @@
 package com.hammouda.visionhud;
 
 import android.Manifest;
-import android.content.Intent;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.text.InputType;
+import com.here.sdk.core.GeoCoordinates;
+import com.here.sdk.core.LanguageCode;
+import com.here.sdk.core.GeoOrientationUpdate;
+import com.here.sdk.core.engine.AuthenticationMode;
+import com.here.sdk.core.engine.SDKOptions;
+import com.here.sdk.core.engine.SDKNativeEngine;
+import com.here.sdk.core.errors.InstantiationErrorException;
+import com.here.sdk.mapview.*;
+import com.here.sdk.search.*;
+import com.here.sdk.routing.*;
+import java.util.Arrays;
+import java.util.Locale;
 import android.content.pm.ApplicationInfo;
 import android.widget.Toast;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import com.google.android.gms.maps.CameraUpdateFactory;
-import com.google.android.gms.maps.SupportMapFragment;
-import com.google.android.gms.maps.model.LatLng;
-import com.google.android.gms.maps.model.MarkerOptions;
-import com.google.android.gms.maps.model.MapStyleOptions;
-import com.google.android.libraries.places.api.Places;
-import com.google.android.libraries.places.api.model.AutocompletePrediction;
-import com.google.android.libraries.places.api.model.AutocompleteSessionToken;
-import com.google.android.libraries.places.api.model.Place;
-import com.google.android.libraries.places.api.net.FetchPlaceRequest;
-import com.google.android.libraries.places.widget.PlaceAutocomplete;
-import java.util.Collections;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ActivityInfo;
@@ -68,19 +68,18 @@ public class MainActivity extends AppCompatActivity {
     private SharedPreferences prefs;
     private long lastZeroFix = -1;
     private int zeroSamples;
-    private LatLng destination;
-    private boolean searchInProgress;
-    private final ActivityResultLauncher<Intent> destinationSearch = registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(), result -> {
-                searchInProgress = false;
-                if (this.stage != SEARCH_DESTINATION) return;
-                if (result.getResultCode() != RESULT_OK || result.getData() == null) {
-                    this.stage = CHOOSE_MODE;
-                    renderStage();
-                    return;
-                }
-                resolveDestination(result.getData());
-            });
+    private static final GeoCoordinates DEMO_ORIGIN = new GeoCoordinates(48.1374, 11.5755);
+    private GeoCoordinates destination;
+    private String destinationName = "";
+    private SearchEngine searchEngine;
+    private RoutingEngine routingEngine;
+    private MapView hereMap;
+    private Route route;
+    private boolean routePending;
+    private boolean routeAttempted;
+    private boolean resumed;
+    private int searchGeneration;
+    private int routeGeneration;
     private int stage, mode = SPEED;
     private boolean mirrored, requestingPermission, listening, restartSession;
     private AlertDialog dialog;
@@ -158,8 +157,8 @@ public class MainActivity extends AppCompatActivity {
             mode = state.getInt("mode", SPEED);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
-            searchInProgress = state.getBoolean("searchInProgress");
-            if (state.containsKey("destinationLat")) destination = new LatLng(
+            destinationName = state.getString("destinationName", "");
+            if (state.containsKey("destinationLat")) destination = new GeoCoordinates(
                     state.getDouble("destinationLat"), state.getDouble("destinationLng"));
             renderStage();
         }
@@ -168,6 +167,13 @@ public class MainActivity extends AppCompatActivity {
     private void beginSession() {
         stopLocation();
         destination = null;
+        destinationName = "";
+        route = null;
+        routePending = false;
+        routeAttempted = false;
+        searchGeneration++;
+        routeGeneration++;
+        destroyMap();
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
@@ -207,7 +213,7 @@ public class MainActivity extends AppCompatActivity {
                         () -> selectOrientation(true), () -> selectOrientation(false));
                 break;
             case SEARCH_DESTINATION:
-                if (!searchInProgress) showDestinationPrompt();
+                showDestinationPrompt();
                 break;
             case CHOOSE_MODE:
                 showModePicker();
@@ -351,7 +357,7 @@ public class MainActivity extends AppCompatActivity {
     private void showModePicker() {
         LinearLayout content = newDialogContent("DISPLAY / INHALTE",
                 "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
-        String[] titles = {"Google Maps", "Maps + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
+        String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
                 "GPS-basierte Geschwindigkeitsanzeige",
@@ -397,74 +403,107 @@ public class MainActivity extends AppCompatActivity {
 
     private void showDestinationPrompt() {
         LinearLayout content = newDialogContent("NAVIGATION",
-                "Wohin?", "Suche nach einer Adresse oder einem Ort.");
+                "Wohin?", "Adresse oder Ort eingeben. Teststart: München Zentrum.");
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setHint("Adresse, Ort oder POI");
+        input.setHintTextColor(0xff9aa9bc);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(17);
+        input.setPadding(dp(12), dp(12), dp(12), dp(12));
+        input.setBackground(panel(0xff202d3d, 8, 0xff52647a));
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
+        inputParams.topMargin = dp(14);
+        content.addView(input, inputParams);
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         content.addView(actions);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
         addAction(actions, "Zurück", false, () -> {
+            searchGeneration++;
             stage = CHOOSE_MODE;
             renderStage();
         });
-        addAction(actions, "Ziel suchen", true, this::launchDestinationSearch);
+        Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
+        addAction(actions, "Suchen", true, search);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            search.run();
+            return true;
+        });
+        content.addView(results);
         showCustomDialog(content);
     }
 
-    private String mapsKey() {
+    private boolean initializeHere() {
+        if (searchEngine != null && routingEngine != null) return true;
         try {
             ApplicationInfo info = getPackageManager().getApplicationInfo(
                     getPackageName(), PackageManager.GET_META_DATA);
-            return info.metaData == null ? "" : info.metaData.getString("com.google.android.geo.API_KEY", "");
-        } catch (PackageManager.NameNotFoundException e) {
-            return "";
+            String id = info.metaData.getString("visionhud.HERE_ACCESS_KEY_ID", "");
+            String secret = info.metaData.getString("visionhud.HERE_ACCESS_KEY_SECRET", "");
+            if (id.trim().isEmpty() || secret.trim().isEmpty()) return false;
+            if (SDKNativeEngine.getSharedInstance() == null) {
+                SDKNativeEngine.makeSharedInstance(getApplicationContext(),
+                        new SDKOptions(AuthenticationMode.withKeySecret(id, secret)));
+            }
+            if (searchEngine == null) searchEngine = new SearchEngine();
+            if (routingEngine == null) routingEngine = new RoutingEngine();
+            return true;
+        } catch (PackageManager.NameNotFoundException | InstantiationErrorException | RuntimeException e) {
+            return false;
         }
     }
 
-    private void launchDestinationSearch() {
-        String key = mapsKey();
-        if (key.trim().isEmpty()) {
-            Toast.makeText(this, "Google Maps ist noch nicht konfiguriert.", Toast.LENGTH_LONG).show();
+    private void searchDestinations(String query, LinearLayout results) {
+        results.removeAllViews();
+        int request = ++searchGeneration;
+        if (query.length() < 3) {
+            results.addView(label("Bitte mindestens drei Zeichen eingeben.", 14, 0xffc7d2df, "sans-serif"));
             return;
         }
-        try {
-            if (!Places.isInitialized()) Places.initializeWithNewPlacesApiEnabled(getApplicationContext(), key);
-            Intent intent = new PlaceAutocomplete.IntentBuilder().build(this);
-            searchInProgress = true;
-            if (dialog != null) { dialog.dismiss(); dialog = null; }
-            destinationSearch.launch(intent);
-        } catch (RuntimeException e) {
-            searchInProgress = false;
-            Toast.makeText(this, "Zielsuche konnte nicht geöffnet werden.", Toast.LENGTH_LONG).show();
-            renderStage();
-        }
-    }
-
-    private void resolveDestination(Intent data) {
-        AutocompletePrediction prediction = PlaceAutocomplete.getPredictionFromIntent(data);
-        if (prediction == null) {
-            stage = CHOOSE_MODE;
-            renderStage();
+        if (!initializeHere()) {
+            results.addView(label("HERE SDK oder Zugangsdaten fehlen.", 14, 0xffc7d2df, "sans-serif"));
             return;
         }
-        AutocompleteSessionToken token = PlaceAutocomplete.getSessionTokenFromIntent(data);
-        FetchPlaceRequest.Builder request = FetchPlaceRequest.builder(prediction.getPlaceId(),
-                Collections.singletonList(Place.Field.LOCATION));
-        if (token != null) request.setSessionToken(token);
-        Places.createClient(this).fetchPlace(request.build()).addOnSuccessListener(response -> {
-            if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION) return;
-            destination = response.getPlace().getLocation();
-            if (destination == null) {
-                destinationError();
+        results.addView(label("Suche läuft …", 14, 0xffc7d2df, "sans-serif"));
+        SearchOptions options = new SearchOptions();
+        options.languageCode = LanguageCode.DE_DE;
+        options.maxItems = 6;
+        TextQuery textQuery = new TextQuery(query, new TextQuery.Area(DEMO_ORIGIN));
+        searchEngine.searchByText(textQuery, options, (error, places) -> {
+            if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION || request != searchGeneration) return;
+            results.removeAllViews();
+            if (error != null || places == null || places.isEmpty()) {
+                results.addView(label(error == null ? "Keine Treffer." : "Suche fehlgeschlagen: " + error.name(),
+                        14, 0xffc7d2df, "sans-serif"));
                 return;
             }
-            openHud();
-        }).addOnFailureListener(error -> {
-            if (!isFinishing() && !isDestroyed() && stage == SEARCH_DESTINATION) destinationError();
+            for (Place place : places) {
+                if (place.getGeoCoordinates() == null) continue;
+                TextView item = label(place.getTitle() + "\n" + place.getAddress().addressText,
+                        16, Color.WHITE, "sans-serif");
+                item.setPadding(dp(12), dp(12), dp(12), dp(12));
+                item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                        panel(0xff202d3d, 8, 0xff3d5168), null));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.topMargin = dp(8);
+                results.addView(item, params);
+                item.setFocusable(true);
+                item.setOnClickListener(v -> {
+                    searchGeneration++;
+                    destination = place.getGeoCoordinates();
+                    destinationName = place.getTitle();
+                    route = null;
+                    routeAttempted = false;
+                    routePending = false;
+                    openHud();
+                });
+            }
         });
-    }
-
-    private void destinationError() {
-        Toast.makeText(this, "Ziel konnte nicht geladen werden. Bitte erneut suchen.", Toast.LENGTH_LONG).show();
-        renderStage();
     }
 
     private void openHud() {
@@ -487,39 +526,90 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderMapPreview() {
-        View container = findViewById(R.id.map_container);
+        FrameLayout container = findViewById(R.id.map_container);
         TextView message = findViewById(R.id.map_message);
         container.setVisibility(View.GONE);
         message.setVisibility(View.VISIBLE);
         message.setScaleX(mirrored ? -1f : 1f);
         if (mode == SPEED) return;
-        if (destination == null || mapsKey().trim().isEmpty()) {
-            message.setText("Kein Ziel verfügbar");
+        if (destination == null || !initializeHere()) {
+            message.setText("Karte nicht verfügbar");
             return;
         }
-        // Keep the Google map and its provider attribution in their original orientation.
-        if (mirrored) {
-            message.setText("Ziel ausgewählt\nPHUD-Vorschau · keine Zielführung");
+        message.setText(destinationName + "\nRoutenvorschau ab München Zentrum");
+        if (!mirrored && hereMap == null) {
+            MapView map = new MapView(this);
+            hereMap = map;
+            container.addView(map, new FrameLayout.LayoutParams(-1, -1));
+            map.onCreate(null);
+            if (resumed) map.onResume();
+            map.setOnTouchListener((v, event) -> true);
+            map.getMapScene().loadScene(MapScheme.NORMAL_NIGHT, error -> {
+                if (isDestroyed() || hereMap != map || stage != HUD) return;
+                if (error != null) {
+                    message.setText("Karte konnte nicht geladen werden: " + error.name());
+                    return;
+                }
+                container.setVisibility(View.VISIBLE);
+                message.setVisibility(View.GONE);
+                map.getCamera().lookAt(destination, new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 3000));
+                if (route != null) drawRoute(map, route);
+            });
+        }
+        if (route != null) {
+            if (mirrored) showRouteSummary();
             return;
         }
-        message.setVisibility(View.GONE);
-        container.setVisibility(View.VISIBLE);
-        SupportMapFragment fragment = (SupportMapFragment) getSupportFragmentManager()
-                .findFragmentById(R.id.map_container);
-        if (fragment == null) {
-            fragment = SupportMapFragment.newInstance();
-            getSupportFragmentManager().beginTransaction()
-                    .add(R.id.map_container, fragment).commitNow();
+        if (routePending || routeAttempted) return;
+        routeAttempted = true;
+        routePending = true;
+        int generation = ++routeGeneration;
+        routingEngine.calculateRoute(Arrays.asList(new Waypoint(DEMO_ORIGIN), new Waypoint(destination)),
+                new RoutingOptions(), (error, routes) -> {
+                    if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
+                    routePending = false;
+                    if (error != null || routes == null || routes.isEmpty()) {
+                        container.setVisibility(View.GONE);
+                        message.setVisibility(View.VISIBLE);
+                        message.setText("Keine Route verfügbar" + (error == null ? "" : "\n" + error.name()));
+                        return;
+                    }
+                    route = routes.get(0);
+                    if (mirrored) showRouteSummary();
+                    else if (hereMap != null && container.getVisibility() == View.VISIBLE) drawRoute(hereMap, route);
+                });
+    }
+
+    private void drawRoute(MapView map, Route result) {
+        try {
+            MapPolyline line = new MapPolyline(result.getGeometry(),
+                    new MapPolyline.SolidRepresentation(
+                            new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 8),
+                            Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
+            map.getMapScene().addMapPolyline(line);
+            map.getCamera().lookAt(result.getBoundingBox(), new GeoOrientationUpdate(null, null));
+        } catch (Exception e) {
+            TextView message = findViewById(R.id.map_message);
+            message.setVisibility(View.VISIBLE);
+            message.setText("Route berechnet, Darstellung fehlgeschlagen");
         }
-        fragment.getMapAsync(map -> {
-            if (isDestroyed() || stage != HUD || mirrored || mode == SPEED || destination == null) return;
-            map.clear();
-            map.getUiSettings().setAllGesturesEnabled(false);
-            map.getUiSettings().setMapToolbarEnabled(false);
-            map.setMapStyle(new MapStyleOptions("[{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#202833\"}]},{\"elementType\":\"labels.text.fill\",\"stylers\":[{\"color\":\"#c3cdd8\"}]},{\"elementType\":\"labels.text.stroke\",\"stylers\":[{\"color\":\"#17202a\"}]},{\"featureType\":\"road\",\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#53657a\"}]}]"));
-            map.addMarker(new MarkerOptions().position(destination));
-            map.moveCamera(CameraUpdateFactory.newLatLngZoom(destination, 15f));
-        });
+    }
+
+    private void showRouteSummary() {
+        TextView message = findViewById(R.id.map_message);
+        message.setText(String.format(Locale.GERMANY,
+                "%s\n%.1f km · %d min\nTeststart München Zentrum\nHERE · Routenvorschau, keine Zielführung",
+                destinationName, route.getLengthInMeters() / 1000.0,
+                Math.round(route.getDuration().getSeconds() / 60.0)));
+    }
+
+    private void destroyMap() {
+        if (hereMap == null) return;
+        if (resumed) hereMap.onPause();
+        FrameLayout container = findViewById(R.id.map_container);
+        hereMap.onDestroy();
+        container.removeView(hereMap);
+        hereMap = null;
     }
 
     private boolean showsSpeed() { return mode == SPEED || mode == MAP_SPEED; }
@@ -612,6 +702,18 @@ public class MainActivity extends AppCompatActivity {
         else showUnavailable("Standortfreigabe fehlt");
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (hereMap != null) hereMap.onResume();
+    }
+
+    @Override protected void onPause() {
+        if (hereMap != null) hereMap.onPause();
+        resumed = false;
+        super.onPause();
+    }
+
     @Override protected void onStart() {
         super.onStart();
         if (restartSession && !requestingPermission) {
@@ -634,7 +736,7 @@ public class MainActivity extends AppCompatActivity {
         out.putInt("mode", mode);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
-        out.putBoolean("searchInProgress", searchInProgress);
+        out.putString("destinationName", destinationName);
         if (destination != null) {
             out.putDouble("destinationLat", destination.latitude);
             out.putDouble("destinationLng", destination.longitude);
@@ -644,7 +746,12 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         if (dialog != null) dialog.dismiss();
+        searchGeneration++;
+        routeGeneration++;
         stopLocation();
+        destroyMap();
+        if (searchEngine != null) searchEngine.dispose();
+        if (routingEngine != null) routingEngine.dispose();
         super.onDestroy();
     }
 }

@@ -85,6 +85,10 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         EdgeToEdge.enable(this);
+        androidx.core.view.WindowInsetsControllerCompat barsController =
+                new androidx.core.view.WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        barsController.setAppearanceLightStatusBars(false);
+        barsController.setAppearanceLightNavigationBars(false);
         setContentView(R.layout.activity_main);
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.main), (v, insets) -> {
             Insets bars = insets.getInsets(WindowInsetsCompat.Type.systemBars()
@@ -234,6 +238,7 @@ public class MainActivity extends AppCompatActivity {
         button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         button.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
                 panel(primary ? 0xff205cc5 : 0xff263446, 9, primary ? 0xff79b8ff : 0xff52647a), null));
+        button.setBackgroundTintList(null);
         button.setMinHeight(dp(48));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1f);
         params.leftMargin = primary ? dp(10) : 0;

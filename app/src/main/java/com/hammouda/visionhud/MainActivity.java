@@ -68,6 +68,9 @@ public class MainActivity extends AppCompatActivity {
     private SharedPreferences prefs;
     private static final String VOICE_GUIDANCE = "voice_guidance";
     private VoiceGuidanceManager voiceGuidance;
+    private PersonalAssistant assistant;
+    private Runnable pendingMicrophoneRequest;
+    private static final int REQUEST_MICROPHONE = 101;
     private long lastZeroFix = -1;
     private int zeroSamples;
     private static final double DEMO_LATITUDE = 48.1374;
@@ -188,6 +191,7 @@ public class MainActivity extends AppCompatActivity {
         });
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         voiceGuidance = new VoiceGuidanceManager(this);
+        assistant = new PersonalAssistant(this);
         voiceGuidance.setEnabled(prefs.getBoolean(VOICE_GUIDANCE, true));
         welcome = findViewById(R.id.welcome);
         hud = findViewById(R.id.hud);
@@ -257,6 +261,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderStage() {
+        pendingMicrophoneRequest = null;
+        if (assistant != null) assistant.cancel();
         if (dialog != null) {
             dialog.dismiss();
             dialog = null;
@@ -500,6 +506,26 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
         inputParams.topMargin = dp(14);
         content.addView(input, inputParams);
+        LinearLayout voiceActions = new LinearLayout(this);
+        voiceActions.setOrientation(LinearLayout.HORIZONTAL);
+        content.addView(voiceActions);
+        AssistantFaceView face = new AssistantFaceView(this);
+        face.setVisibility(View.GONE);
+        content.addView(face, new LinearLayout.LayoutParams(-1, dp(115)));
+        TextView voiceStatus = label("", 13, 0xffc7d2df, "sans-serif");
+        voiceStatus.setGravity(Gravity.CENTER);
+        voiceStatus.setVisibility(View.GONE);
+        content.addView(voiceStatus, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout cancelRow = new LinearLayout(this);
+        cancelRow.setVisibility(View.GONE);
+        content.addView(cancelRow);
+        addAction(cancelRow, "Abbrechen", false, () -> {
+            pendingMicrophoneRequest = null;
+            assistant.cancel();
+            face.setVisibility(View.GONE);
+            voiceStatus.setVisibility(View.GONE);
+            cancelRow.setVisibility(View.GONE);
+        });
         android.widget.CheckBox voice = new android.widget.CheckBox(this);
         voice.setText("Sprachhinweise (Deutsch, experimentell)");
         voice.setTextColor(Color.WHITE);
@@ -520,10 +546,39 @@ public class MainActivity extends AppCompatActivity {
             renderStage();
         });
         Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
-        addAction(actions, "Suchen", true, search);
+        addAction(voiceActions, "Mikrofon · Ziel sprechen", false, () -> {
+            if (assistant.isBusy()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Spracheingabe")
+                    .setMessage("Die Android-Spracherkennung verarbeitet deine Sprache. Der erkannte Text wird zur Zielauswertung an den konfigurierten KI-Server und OpenAI übermittelt. Nur das Ziel wird an HERE zur Suche gesendet. Keine automatische Zielfestlegung.")
+                    .setNegativeButton("Abbrechen", null)
+                    .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
+                        if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
+                        face.setVisibility(View.VISIBLE);
+                        voiceStatus.setVisibility(View.VISIBLE);
+                        cancelRow.setVisibility(View.VISIBLE);
+                        assistant.listen(face, voiceStatus, query -> {
+                            if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
+                            input.setText(query);
+                            input.setSelection(input.length());
+                            search.run();
+                        });
+                    })).show();
+        });
+        addAction(actions, "Suchen", true, () -> {
+            assistant.cancel();
+            face.setVisibility(View.GONE);
+            voiceStatus.setVisibility(View.GONE);
+            cancelRow.setVisibility(View.GONE);
+            search.run();
+        });
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         input.setOnEditorActionListener((v, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            assistant.cancel();
+            face.setVisibility(View.GONE);
+            voiceStatus.setVisibility(View.GONE);
+            cancelRow.setVisibility(View.GONE);
             search.run();
             return true;
         });
@@ -1287,9 +1342,29 @@ public class MainActivity extends AppCompatActivity {
         updateModeButton();
     }
 
+    private void requestMicrophone(Runnable action) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) action.run();
+        else {
+            pendingMicrophoneRequest = action;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_MICROPHONE);
+        }
+    }
+
     @Override public void onRequestPermissionsResult(int code, String[] permissions,
                                                       int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQUEST_MICROPHONE) {
+            Runnable action = pendingMicrophoneRequest;
+            pendingMicrophoneRequest = null;
+            if (action != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                // Permission callbacks may arrive immediately before onResume.
+                getWindow().getDecorView().post(() -> {
+                    if (stage == SEARCH_DESTINATION && !isDestroyed()) action.run();
+                });
+            } else Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (code != REQUEST_LOCATION) return;
         requestingPermission = false;
         restartSession = false;
@@ -1306,6 +1381,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        if (assistant != null) assistant.cancel();
         stopPositionAnimation(true);
         if (voiceGuidance != null) voiceGuidance.suspend();
         if (overviewUntil != 0) endRouteOverview();
@@ -1348,6 +1424,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        if (assistant != null) assistant.close();
         if (dialog != null) dialog.dismiss();
         searchGeneration++;
         routeGeneration++;

@@ -1,0 +1,153 @@
+package com.hammouda.visionhud;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.widget.TextView;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+final class PersonalAssistant {
+    private final Context context;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private SpeechRecognizer recognizer;
+    private int generation;
+    private boolean busy, closed;
+    PersonalAssistant(Context context) { this.context = context; }
+    boolean isBusy() { return busy; }
+    void cancel() {
+        generation++;
+        busy = false;
+        if (recognizer != null) {
+            recognizer.cancel();
+            recognizer.destroy();
+            recognizer = null;
+        }
+    }
+    void close() { closed = true; cancel(); worker.shutdownNow(); }
+
+    void listen(AssistantFaceView face, TextView status, Consumer<String> result) {
+        cancel();
+        if (closed) return;
+        int session = generation;
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            status.setText("Spracherkennung nicht verfügbar.");
+            face.setState("idle");
+            return;
+        }
+        busy = true;
+        face.setState("listening");
+        status.setText("Ich höre zu …");
+        try {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(context);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                private boolean valid() { return !closed && generation == session && busy; }
+                @Override public void onReadyForSpeech(Bundle p) {}
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float v) {}
+                @Override public void onBufferReceived(byte[] b) {}
+                @Override public void onEndOfSpeech() {
+                    if (valid()) { face.setState("thinking"); status.setText("Ich werte deine Aussage aus …"); }
+                }
+                @Override public void onError(int error) {
+                    if (!valid()) return;
+                    cancel(); face.setState("idle");
+                    status.setText("Keine eindeutige Sprache erkannt. Bitte erneut versuchen.");
+                }
+                @Override public void onPartialResults(Bundle b) {
+                    if (!valid()) return;
+                    String heard = first(b);
+                    if (!heard.isEmpty()) status.setText(heard);
+                }
+                @Override public void onResults(Bundle b) {
+                    if (!valid()) return;
+                    String heard = first(b);
+                    if (heard.isEmpty()) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
+                    if (heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
+                    face.setState("thinking"); status.setText("Verstanden: " + heard);
+                    worker.submit(() -> {
+                        try {
+                            JSONObject response = extract(heard);
+                            main.post(() -> {
+                                if (!valid()) return;
+                                cancel(); face.setState("idle");
+                                String kind = response.optString("status");
+                                String query = response.optString("query").trim();
+                                if ("destination".equals(kind) && !query.isEmpty() && query.length() <= 250) {
+                                    status.setText("Verstanden: " + query);
+                                    result.accept(query);
+                                } else if ("clarify".equals(kind)) {
+                                    status.setText("Welches Ziel meinst du? Bitte nenne es eindeutig.");
+                                } else {
+                                    status.setText("Kein Ziel erkannt. Keine Suche gestartet.");
+                                }
+                            });
+                        } catch (Exception e) {
+                            main.post(() -> {
+                                if (!valid()) return;
+                                cancel(); face.setState("idle");
+                                status.setText("KI-Server nicht erreichbar oder Antwort ungültig. Bitte Ziel eingeben.");
+                            });
+                        }
+                    });
+                }
+                @Override public void onEvent(int t, Bundle b) {}
+            });
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            recognizer.startListening(intent);
+        } catch (RuntimeException e) {
+            cancel(); face.setState("idle"); status.setText("Mikrofon konnte nicht gestartet werden.");
+        }
+    }
+    private static String first(Bundle b) {
+        ArrayList<String> values = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+        return values == null || values.isEmpty() || values.get(0) == null ? "" : values.get(0).trim();
+    }
+    private JSONObject extract(String transcript) throws Exception {
+        ApplicationInfo info = context.getApplicationInfo();
+        if ((info.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0)
+            throw new IllegalStateException("Private development backend only");
+        URL url = new URL("http://127.0.0.1:8765/extract");
+        HttpURLConnection c = (HttpURLConnection) url.openConnection();
+        c.setRequestMethod("POST");
+        c.setInstanceFollowRedirects(false);
+        c.setConnectTimeout(5000);
+        c.setReadTimeout(30000);
+        c.setDoOutput(true);
+        c.setRequestProperty("Content-Type","application/json; charset=utf-8");
+        try {
+            byte[] data = new JSONObject().put("transcript", transcript).toString().getBytes(StandardCharsets.UTF_8);
+            try (java.io.OutputStream out = c.getOutputStream()) { out.write(data); }
+            if (c.getResponseCode() != 200) throw new java.io.IOException("Backend response");
+            try (InputStream in = c.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[1024]; int n;
+                while ((n = in.read(buffer)) != -1) {
+                    if (bytes.size()+n > 8192) throw new java.io.IOException("Response too large");
+                    bytes.write(buffer,0,n);
+                }
+                JSONObject result = new JSONObject(bytes.toString("UTF-8"));
+                if (!result.has("status") || !result.has("query")) throw new java.io.IOException("Invalid response");
+                return result;
+            }
+        } finally { c.disconnect(); }
+    }
+}

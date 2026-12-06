@@ -97,6 +97,19 @@ public class MainActivity extends AppCompatActivity {
     };
     private Route route;
     private boolean routePending;
+    private MapPolyline routeLine;
+    private java.util.List<GeoCoordinates> routeVertices = java.util.Collections.emptyList();
+    private boolean offRoute;
+    private int offRouteSamples;
+    private long lastRouteCheckFix = -1;
+    private long nextRouteRequestAt;
+    private static final long ROUTE_RETRY_MS = 10000;
+    private Integer lastKnownLimit;
+    private android.animation.ValueAnimator positionAnimation;
+    private double displayedLat, displayedLon;
+    private Double displayedBearing;
+    private boolean hasDisplayedPosition;
+    private long displayedFixTime = -1;
     private boolean routeAttempted;
     private boolean resumed;
     private int searchGeneration;
@@ -139,13 +152,14 @@ public class MainActivity extends AppCompatActivity {
             updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
+            if (mode != SPEED) requestRouteIfReady();
             updateSpeedLimit(location);
-            if (mode != SPEED && voiceGuidance != null) voiceGuidance.onLocation(location);
-            updateHudChrome();
-            if (mode != SPEED) {
-                requestRouteIfReady();
-                followPosition();
+            if (mode != SPEED && voiceGuidance != null) {
+                if (offRoute || (routePending && route != null)) voiceGuidance.suspend();
+                else voiceGuidance.onLocation(location);
             }
+            updateHudChrome();
+            if (mode != SPEED) followPosition();
             handler.removeCallbacks(expireFix);
             handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
         }
@@ -227,6 +241,7 @@ public class MainActivity extends AppCompatActivity {
         destination = null;
         destinationName = "";
         route = null;
+        resetNavigationTracking();
         speedLimitProvider.clear();
         routePending = false;
         routeAttempted = false;
@@ -576,6 +591,8 @@ public class MainActivity extends AppCompatActivity {
                     destination = place.getGeoCoordinates();
                     destinationName = place.getTitle();
                     route = null;
+                    resetNavigationTracking();
+                    routeGeneration++;
                     speedLimitProvider.clear();
                     routeAttempted = false;
                     routePending = false;
@@ -638,7 +655,7 @@ public class MainActivity extends AppCompatActivity {
                 showDestinationMarker(map);
                 container.setVisibility(View.VISIBLE);
                 if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
-                if (route != null) drawRoute(map, route);
+                if (route != null) drawRoute(map, route, !offRoute && !routePending);
                 else if (latestFix != null) followPosition();
                 else {
                     message.setVisibility(View.VISIBLE);
@@ -650,6 +667,54 @@ public class MainActivity extends AppCompatActivity {
             message.setVisibility(View.GONE);
         }
         requestRouteIfReady();
+        if (offRoute || (routePending && route != null)) showRouteStatus();
+    }
+
+    private void resetNavigationTracking() {
+        routeVertices = java.util.Collections.emptyList();
+        offRoute = false;
+        offRouteSamples = 0;
+        lastRouteCheckFix = -1;
+        nextRouteRequestAt = 0;
+        lastKnownLimit = null;
+        stopPositionAnimation(true);
+    }
+
+    private void checkRouteDeviation(Location fix) {
+        if (route == null || routeVertices.size() < 2) return;
+        long timestamp = fix.getElapsedRealtimeNanos();
+        if (timestamp <= lastRouteCheckFix) return;
+        lastRouteCheckFix = timestamp;
+        double lat = fix.getLatitude(), lon = fix.getLongitude();
+        double lonScale = 111195.0 * Math.cos(Math.toRadians(lat));
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int i = 1; i < routeVertices.size(); i++) {
+            GeoCoordinates a = routeVertices.get(i - 1), b = routeVertices.get(i);
+            nearest = Math.min(nearest, RouteSpeedLimitProvider.distanceToSegment(
+                    (a.longitude - lon) * lonScale, (a.latitude - lat) * 111195.0,
+                    (b.longitude - lon) * lonScale, (b.latitude - lat) * 111195.0));
+        }
+        // Confirm departure on three distinct good fixes, not a single GPS jump.
+        double threshold = Math.max(40.0, 2.0 * fix.getAccuracy() + 10.0);
+        if (nearest > threshold && fix.getSpeed() > 0.5f) {
+            if (++offRouteSamples >= 3) offRoute = true;
+        } else {
+            offRouteSamples = 0;
+            if (nearest < Math.max(20.0, fix.getAccuracy() + 5.0)) offRoute = false;
+        }
+    }
+
+    private void showRouteStatus() {
+        TextView message = findViewById(R.id.map_message);
+        if (route != null && (offRoute || routePending)) {
+            message.setText(routePending ? "Route wird neu berechnet …"
+                    : "Route nicht aktuell · Neuberechnung ausstehend");
+            message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            message.setVisibility(View.VISIBLE);
+        } else if (route != null) {
+            message.setGravity(Gravity.CENTER);
+            message.setVisibility(View.GONE);
+        }
     }
 
     private void requestRouteIfReady() {
@@ -658,11 +723,20 @@ public class MainActivity extends AppCompatActivity {
                 || latestFix.getAccuracy() <= 0 || !Float.isFinite(latestFix.getAccuracy())) return;
         long age = (SystemClock.elapsedRealtimeNanos() - latestFix.getElapsedRealtimeNanos()) / 1000000L;
         if (age < 0 || age >= FIX_TIMEOUT_MS) return;
-        if (route != null || routePending || routeAttempted) return;
+        checkRouteDeviation(latestFix);
+        if (route != null) showRouteStatus();
+        if (routePending || (route != null && !offRoute)
+                || SystemClock.elapsedRealtime() < nextRouteRequestAt) return;
+        final boolean replacing = route != null;
         TextView message = findViewById(R.id.map_message);
         GeoCoordinates origin = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
         routeAttempted = true;
         routePending = true;
+        nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
+        if (replacing) {
+            if (voiceGuidance != null) voiceGuidance.suspend();
+            showRouteStatus();
+        }
         int generation = ++routeGeneration;
         RoutingOptions options = new RoutingOptions();
         options.textOptions.language = LanguageCode.DE_DE;
@@ -670,16 +744,32 @@ public class MainActivity extends AppCompatActivity {
                 options, (error, routes) -> {
                     if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
                     routePending = false;
+                    nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
                     if (error != null || routes == null || routes.isEmpty()) {
-                        message.setVisibility(View.VISIBLE);
-                        message.setText("Keine Route verfügbar" + (error == null ? "" : "\n" + error.name()));
+                        if (replacing) {
+                            showRouteStatus();
+                        } else {
+                            message.setGravity(Gravity.CENTER);
+                            message.setVisibility(View.VISIBLE);
+                            message.setText("Keine Route verfügbar · neuer Versuch folgt"
+                                    + (error == null ? "" : "\n" + error.name()));
+                        }
                         return;
                     }
                     route = routes.get(0);
+                    routeVertices = route.getGeometry().vertices;
+                    offRoute = false;
+                    offRouteSamples = 0;
+                    lastRouteCheckFix = -1;
                     speedLimitProvider.setRoute(route);
                     if (voiceGuidance != null) voiceGuidance.setRoute(route);
                     updateRouteSummary();
-                    if (hereMap != null && mapSceneReady) drawRoute(hereMap, route);
+                    if (hereMap != null && mapSceneReady) drawRoute(hereMap, route, !replacing);
+                    if (latestFix != null) {
+                        long fixAge = (SystemClock.elapsedRealtimeNanos()
+                                - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+                        if (fixAge >= 0 && fixAge < FIX_TIMEOUT_MS) updateSpeedLimit(latestFix);
+                    }
                 });
     }
 
@@ -717,17 +807,19 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void drawRoute(MapView map, Route result) {
+    private void drawRoute(MapView map, Route result, boolean showOverview) {
         try {
             MapPolyline line = new MapPolyline(result.getGeometry(),
                     new MapPolyline.SolidRepresentation(
                             new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 8),
                             com.here.sdk.core.Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
             map.getMapScene().addMapPolyline(line);
-            findViewById(R.id.map_message).setVisibility(View.GONE);
+            if (routeLine != null) map.getMapScene().removeMapPolyline(routeLine);
+            routeLine = line;
+            showRouteStatus();
             // Show the complete route for three seconds only when stationary.
             // Movement skips the preview rather than delaying location tracking.
-            if (latestFix != null && latestFix.getSpeed() == 0f) {
+            if (showOverview && latestFix != null && latestFix.getSpeed() == 0f) {
                 startRouteOverview(map, result);
             }
             followPosition();
@@ -738,20 +830,82 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void stopPositionAnimation(boolean reset) {
+        if (positionAnimation != null) {
+            positionAnimation.cancel();
+            positionAnimation = null;
+        }
+        if (reset) {
+            hasDisplayedPosition = false;
+            displayedFixTime = -1;
+            displayedBearing = null;
+        }
+    }
+
     private void followPosition() {
-        if (stage != HUD || !mapSceneReady || hereMap == null || latestFix == null) return;
+        if (stage != HUD || !mapSceneReady || hereMap == null || latestFix == null || !resumed) return;
         long age = (SystemClock.elapsedRealtimeNanos() - latestFix.getElapsedRealtimeNanos()) / 1000000L;
         if (age < 0 || age >= FIX_TIMEOUT_MS || !latestFix.hasAccuracy()
                 || !Float.isFinite(latestFix.getAccuracy()) || latestFix.getAccuracy() <= 0
                 || latestFix.getAccuracy() > 35) {
+            stopPositionAnimation(true);
             if (positionIndicator != null) positionIndicator.setActive(false);
             return;
         }
+        Location fix = new Location(latestFix);
+        double lat = fix.getLatitude(), lon = fix.getLongitude();
+        if (!Double.isFinite(lat) || !Double.isFinite(lon)) return;
+        Double bearing = displayedBearing;
+        if (fix.hasBearing() && Float.isFinite(fix.getBearing()) && fix.getSpeed() > 1.0f)
+            bearing = (double) fix.getBearing();
+        final Double targetBearing = bearing;
+        final long timestamp = fix.getElapsedRealtimeNanos();
+        if (timestamp == displayedFixTime && hasDisplayedPosition) {
+            if (positionAnimation == null || !positionAnimation.isRunning()) renderTrackedPosition(fix);
+            return;
+        }
+        stopPositionAnimation(false);
+        displayedFixTime = timestamp;
+        double distance = hasDisplayedPosition
+                ? VoiceGuidanceManager.distance(displayedLat, displayedLon, lat, lon)
+                : Double.POSITIVE_INFINITY;
+        if (!hasDisplayedPosition || distance > 100.0
+                || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            displayedLat = lat;
+            displayedLon = lon;
+            displayedBearing = targetBearing;
+            hasDisplayedPosition = true;
+            renderTrackedPosition(fix);
+            return;
+        }
+        final double fromLat = displayedLat, fromLon = displayedLon;
+        final Double fromBearing = displayedBearing;
+        positionAnimation = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        positionAnimation.setDuration(850L);
+        positionAnimation.setInterpolator(new android.view.animation.LinearInterpolator());
+        positionAnimation.addUpdateListener(animation -> {
+            double t = (Float) animation.getAnimatedValue();
+            displayedLat = fromLat + (lat - fromLat) * t;
+            double lonDelta = (lon - fromLon + 540.0) % 360.0 - 180.0;
+            displayedLon = (fromLon + lonDelta * t + 540.0) % 360.0 - 180.0;
+            if (fromBearing == null || targetBearing == null) displayedBearing = targetBearing;
+            else {
+                double delta = (targetBearing - fromBearing + 540.0) % 360.0 - 180.0;
+                displayedBearing = (fromBearing + delta * t + 360.0) % 360.0;
+            }
+            renderTrackedPosition(fix);
+        });
+        positionAnimation.start();
+    }
+
+    private void renderTrackedPosition(Location fix) {
+        if (stage != HUD || !resumed || !mapSceneReady || hereMap == null
+                || !hasDisplayedPosition) return;
         try {
-            GeoCoordinates coordinates = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
+            GeoCoordinates coordinates = new GeoCoordinates(displayedLat, displayedLon);
             com.here.sdk.core.Location position = new com.here.sdk.core.Location(coordinates);
-            position.time = new java.util.Date(latestFix.getTime());
-            if (latestFix.hasBearing()) position.bearingInDegrees = (double) latestFix.getBearing();
+            position.time = new java.util.Date(fix.getTime());
+            position.bearingInDegrees = displayedBearing;
             if (positionIndicator == null) {
                 positionIndicator = new LocationIndicator();
                 positionIndicator.setLocationIndicatorStyle(LocationIndicator.IndicatorStyle.NAVIGATION);
@@ -761,14 +915,10 @@ public class MainActivity extends AppCompatActivity {
                 positionIndicator.updateLocation(position);
             }
             positionIndicator.setActive(true);
-            if (isRouteOverview() && latestFix.getSpeed() == 0f) return;
+            if (isRouteOverview() && fix.getSpeed() == 0f) return;
             if (overviewUntil != 0) endRouteOverview();
-            GeoOrientationUpdate orientation = new GeoOrientationUpdate(
-                    latestFix.hasBearing() ? (double) latestFix.getBearing() : null, 0.0);
-            hereMap.getCamera().lookAt(coordinates, orientation,
+            hereMap.getCamera().lookAt(coordinates, new GeoOrientationUpdate(displayedBearing, 0.0),
                     new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 650));
-            if (route != null || routePending || !routeAttempted)
-                findViewById(R.id.map_message).setVisibility(View.GONE);
         } catch (RuntimeException e) {
             android.util.Log.w("VisionHUD", "Position rendering failed", e);
         }
@@ -883,6 +1033,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void destroyMap() {
+        stopPositionAnimation(true);
+        routeLine = null;
         handler.removeCallbacks(finishOverview);
         overviewUntil = 0;
         if (positionIndicator != null) {
@@ -1033,8 +1185,10 @@ public class MainActivity extends AppCompatActivity {
         updateModeButton();
         speedValue.setText("—");
         speedStatus.setText(message);
-        renderSpeedLimit(null);
+        renderCachedSpeedLimit();
         setLimitPulse(false);
+        stopPositionAnimation(true);
+        offRouteSamples = 0;
         latestFix = null;
         if (overviewUntil != 0) endRouteOverview();
         if (positionIndicator != null) positionIndicator.setActive(false);
@@ -1045,15 +1199,38 @@ public class MainActivity extends AppCompatActivity {
         if (mode == SPEED && standaloneSpeedLimit) {
             // Explore supplies limits along calculated routes only. Do not infer a
             // road limit from the raw GPS fix or an unrelated route.
-            renderSpeedLimit(null);
+            renderCachedSpeedLimit();
             setLimitPulse(false);
             return;
         }
         if (mode != MAP_SPEED) return;
-        Integer limit = speedLimitProvider.findLimit(location);
+        Integer limit = offRoute || (routePending && route != null)
+                ? null : speedLimitProvider.findLimit(location);
+        if (limit == null) {
+            renderCachedSpeedLimit();
+            setLimitPulse(false);
+            return;
+        }
+        lastKnownLimit = limit;
+        speedLimitLabel.setText("Kartenlimit (Test)");
+        speedLimitValue.setAlpha(1f);
         renderSpeedLimit(limit);
-        // Prototype warning: gentle scale animation, never flashing or hiding the sign.
-        setLimitPulse(limit != null && limit > 0 && location.getSpeed() * 3.6f > limit);
+        // Only a freshly matched limit may trigger the prototype warning.
+        setLimitPulse(limit > 0 && location.getSpeed() * 3.6f > limit);
+    }
+
+    private void renderCachedSpeedLimit() {
+        if (mode == MAP_SPEED && lastKnownLimit != null) {
+            renderSpeedLimit(lastKnownLimit);
+            speedLimitLabel.setText("Letzter Wert · nicht aktuell");
+            speedLimitValue.setAlpha(0.55f);
+            speedLimitValue.setContentDescription("Letztes Kartenlimit, nicht aktuell: "
+                    + lastKnownLimit + " Kilometer pro Stunde");
+        } else {
+            speedLimitValue.setAlpha(1f);
+            renderSpeedLimit(null);
+            speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");
+        }
     }
 
     private void setLimitPulse(boolean enabled) {
@@ -1095,6 +1272,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopLocation() {
+        stopPositionAnimation(true);
         if (voiceGuidance != null) voiceGuidance.suspend();
         handler.removeCallbacks(expireFix);
         handler.removeCallbacks(finishOverview);
@@ -1128,6 +1306,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        stopPositionAnimation(true);
         if (voiceGuidance != null) voiceGuidance.suspend();
         if (overviewUntil != 0) endRouteOverview();
         if (hereMap != null) hereMap.onPause();

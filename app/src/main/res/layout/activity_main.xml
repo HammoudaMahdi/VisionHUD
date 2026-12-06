@@ -82,36 +82,43 @@
             android:layout_weight="1"
             android:orientation="vertical"
             android:gravity="center">
-            <TextView
-                android:id="@+id/speed_value"
+            <LinearLayout
+                android:id="@+id/speed_readout"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:maxLines="1"
-                android:autoSizeTextType="uniform"
-                android:autoSizeMinTextSize="42sp"
-                android:autoSizeMaxTextSize="100sp"
-                android:autoSizeStepGranularity="2sp"
-                android:text="—"
-                android:textColor="#FFFFFF"
-                android:fontFamily="sans-serif-light"
-                android:textSize="100sp"
-                android:includeFontPadding="false"/>
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="km/h"
-                android:textColor="#A6CFFF"
-                android:fontFamily="sans-serif-medium"
-                android:textSize="18sp"/>
-            <TextView
-                android:id="@+id/speed_status"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:gravity="center"
-                android:textColor="#B0BEC5"
-                android:textSize="13sp"/>
+                android:orientation="vertical">
+                <TextView
+                    android:id="@+id/speed_value"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="42sp"
+                    android:autoSizeMaxTextSize="100sp"
+                    android:autoSizeStepGranularity="2sp"
+                    android:text="—"
+                    android:textColor="#FFFFFF"
+                    android:fontFamily="sans-serif-light"
+                    android:textSize="100sp"
+                    android:includeFontPadding="false"/>
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="km/h"
+                    android:textColor="#A6CFFF"
+                    android:fontFamily="sans-serif-medium"
+                    android:textSize="18sp"/>
+                <TextView
+                    android:id="@+id/speed_status"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center"
+                    android:textColor="#B0BEC5"
+                    android:textSize="13sp"/>
+            </LinearLayout>
             <LinearLayout
                 android:id="@+id/speed_limit_panel"
                 android:layout_width="match_parent"
@@ -119,7 +126,8 @@
                 android:orientation="vertical"
                 android:gravity="center"
                 android:visibility="gone">
-                <View android:layout_width="40dp" android:layout_height="1dp"
+                <View android:id="@+id/speed_limit_divider"
+                    android:layout_width="40dp" android:layout_height="1dp"
                     android:layout_marginTop="4dp" android:background="#52647A"/>
                 <TextView android:id="@+id/speed_limit_label" android:layout_width="wrap_content" android:layout_height="wrap_content"
                     android:text="Kartenlimit (Test)" android:textColor="#B0BEC5"

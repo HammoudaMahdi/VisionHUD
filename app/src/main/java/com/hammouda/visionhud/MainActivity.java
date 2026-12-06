@@ -106,7 +106,7 @@ public class MainActivity extends AppCompatActivity {
     private AlertDialog dialog;
     private View welcome, hud, mapPanel, speedPanel;
     private TextView speedValue, speedStatus, speedLimitValue;
-    private View speedLimitPanel;
+    private View speedLimitPanel, speedReadout, speedLimitDivider;
     private TextView speedLimitLabel;
     private boolean standaloneSpeedLimit;
     private final RouteSpeedLimitProvider speedLimitProvider = new RouteSpeedLimitProvider();
@@ -183,6 +183,11 @@ public class MainActivity extends AppCompatActivity {
         speedStatus = findViewById(R.id.speed_status);
         speedLimitValue = findViewById(R.id.speed_limit_value);
         speedLimitPanel = findViewById(R.id.speed_limit_panel);
+        speedReadout = findViewById(R.id.speed_readout);
+        speedLimitDivider = findViewById(R.id.speed_limit_divider);
+        speedLimitPanel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r-l != or-ol || b-t != ob-ot) resizeSpeedLimitSign();
+        });
         speedLimitLabel = findViewById(R.id.speed_limit_label);
         brandHeader = findViewById(R.id.brand_header);
         headerDivider = findViewById(R.id.header_divider);
@@ -899,6 +904,58 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean showsSpeed() { return mode == SPEED || mode == MAP_SPEED; }
 
+    private boolean splitSpeedPanel() {
+        return mode == SPEED && standaloneSpeedLimit;
+    }
+
+    private void configureSpeedPanelLayout() {
+        LinearLayout panel = (LinearLayout) speedPanel;
+        boolean split = splitSpeedPanel();
+        panel.setOrientation(split ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        // Keep the intended left/right order independent of the device language.
+        panel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        // The entire parent is mirrored in HUD mode, including the column order,
+        // so the reflection restores the intended limit-left, speed-right layout.
+        int desiredLimitIndex = split ? 0 : 1;
+        if (panel.indexOfChild(speedLimitPanel) != desiredLimitIndex) {
+            panel.removeView(speedLimitPanel);
+            panel.addView(speedLimitPanel, desiredLimitIndex);
+        }
+        speedLimitPanel.setLayoutParams(split
+                ? new LinearLayout.LayoutParams(0, -1, 2f)
+                : new LinearLayout.LayoutParams(-1, -2));
+        speedReadout.setLayoutParams(split
+                ? new LinearLayout.LayoutParams(0, -1, 3f)
+                : new LinearLayout.LayoutParams(-1, -2));
+        speedLimitDivider.setVisibility(split ? View.GONE : View.VISIBLE);
+        speedLimitLabel.setTextSize(split ? 13 : 10);
+        if (split) {
+            speedLimitValue.setAutoSizeTextTypeUniformWithConfiguration(
+                    18, 72, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+        } else {
+            speedLimitValue.setAutoSizeTextTypeUniformWithConfiguration(
+                    12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
+        resizeSpeedLimitSign();
+        speedLimitPanel.post(this::resizeSpeedLimitSign);
+    }
+
+    private void resizeSpeedLimitSign() {
+        int size = dp(52);
+        if (splitSpeedPanel() && speedLimitPanel.getWidth() > 0
+                && speedLimitPanel.getHeight() > 0) {
+            size = Math.max(1, Math.min(
+                    (int) (speedLimitPanel.getWidth() * 0.80f),
+                    (int) (speedLimitPanel.getHeight() * 0.65f)));
+        }
+        android.view.ViewGroup.LayoutParams params = speedLimitValue.getLayoutParams();
+        if (params.width != size || params.height != size) {
+            params.width = size;
+            params.height = size;
+            speedLimitValue.setLayoutParams(params);
+        }
+    }
+
     private void renderHud() {
         welcome.setVisibility(View.GONE);
         hud.setVisibility(View.VISIBLE);
@@ -915,6 +972,7 @@ public class MainActivity extends AppCompatActivity {
                 combined ? 20 : 42, combined ? 42 : 100, 2,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
         speedValue.setMaxLines(1);
+        configureSpeedPanelLayout();
         speedLimitPanel.setVisibility(combined || (mode == SPEED && standaloneSpeedLimit)
                 ? View.VISIBLE : View.GONE);
         speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");

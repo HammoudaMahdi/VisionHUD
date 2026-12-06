@@ -821,6 +821,7 @@ public class MainActivity extends AppCompatActivity {
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
+        brandHeader.setScaleX(inHud && mirrored ? -1f : 1f);
         headerDivider.setVisibility(!inHud || stopped || summaryVisible ? View.VISIBLE : View.GONE);
         if (!inHud) return;
         int pad = dp(stopped ? 12 : 4);

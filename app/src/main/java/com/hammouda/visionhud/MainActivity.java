@@ -550,7 +550,7 @@ public class MainActivity extends AppCompatActivity {
             if (assistant.isBusy()) return;
             new AlertDialog.Builder(this)
                     .setTitle("Spracheingabe")
-                    .setMessage("Die Android-Spracherkennung verarbeitet deine Sprache. Der erkannte Text wird zur Zielauswertung an den konfigurierten KI-Server und OpenAI übermittelt. Nur das Ziel wird an HERE zur Suche gesendet. Keine automatische Zielfestlegung.")
+                    .setMessage("Die Android-Spracherkennung verarbeitet deine Sprache. Der erkannte Text wird zur Zielauswertung an den konfigurierten KI-Server und dessen KI-Anbieter (Mistral oder OpenAI) übermittelt. Nur das Ziel wird an HERE zur Suche gesendet. Keine automatische Zielfestlegung.")
                     .setNegativeButton("Abbrechen", null)
                     .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;

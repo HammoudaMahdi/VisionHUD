@@ -18,31 +18,67 @@ If multiple unresolved alternatives or a vague referent remain, return clarify.
 For clarify and none use an empty query. For destination return only the search phrase.
 No additional text, no commands, no route actions."""
 
-def extract(transcript):
-    request = urllib.request.Request("https://api.openai.com/v1/responses",
-        data=json.dumps({"model":os.environ.get("OPENAI_MODEL","gpt-4o-mini"),
-        "instructions":INSTRUCTIONS,"input":transcript,"store":False,
-        "max_output_tokens":200,"text":{"format":{"type":"json_schema",
-        "name":"destination_intent","strict":True,"schema":SCHEMA}}}).encode(),
-        headers={"Content-Type":"application/json","Authorization":"Bearer "+os.environ["OPENAI_API_KEY"]},
+def validate_result(result):
+    if not isinstance(result, dict):
+        raise ValueError("Invalid response")
+    kind, query = result.get("status"), result.get("query")
+    if kind not in ("destination", "clarify", "none") or not isinstance(query, str):
+        raise ValueError("Invalid response")
+    query = query.strip()
+    if kind == "destination" and not 0 < len(query) <= 250:
+        raise ValueError("Invalid query")
+    return {"status": kind, "query": query if kind == "destination" else ""}
+
+
+def request_json(url, payload, key):
+    request = urllib.request.Request(url, data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST")
-    with urllib.request.urlopen(request,timeout=22) as response:
-        payload=json.load(response)
-    if payload.get("status")!="completed":
+    with urllib.request.urlopen(request, timeout=22) as response:
+        return json.load(response)
+
+
+def openai_extract(transcript):
+    payload = request_json("https://api.openai.com/v1/responses", {
+        "model": os.environ.get("OPENAI_MODEL", "gpt-4o-mini"),
+        "instructions": INSTRUCTIONS, "input": transcript, "store": False,
+        "max_output_tokens": 200, "text": {"format": {"type": "json_schema",
+        "name": "destination_intent", "strict": True, "schema": SCHEMA}}
+    }, os.environ["OPENAI_API_KEY"])
+    if payload.get("status") != "completed":
         raise ValueError("Incomplete")
-    for item in payload.get("output",[]):
-        for part in item.get("content",[]):
-            if part.get("type")=="output_text":
-                result=json.loads(part["text"])
-                kind=result.get("status")
-                query=result.get("query")
-                if kind not in ("destination","clarify","none") or not isinstance(query,str):
-                    raise ValueError("Invalid response")
-                query=query.strip()
-                if kind=="destination" and not 0<len(query)<=250:
-                    raise ValueError("Invalid query")
-                return {"status":kind,"query":query if kind=="destination" else ""}
+    for item in payload.get("output", []):
+        for part in item.get("content", []):
+            if part.get("type") == "output_text":
+                return validate_result(json.loads(part["text"]))
     raise ValueError("No structured result")
+
+
+def mistral_extract(transcript):
+    payload = request_json("https://api.mistral.ai/v1/chat/completions", {
+        "model": os.environ.get("MISTRAL_MODEL", "mistral-small-latest"),
+        "messages": [
+            {"role": "system", "content": INSTRUCTIONS + "\nReturn a JSON object with exactly status and query."},
+            {"role": "user", "content": transcript}
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.1, "max_tokens": 200, "safe_prompt": True
+    }, os.environ["MISTRAL_API_KEY"])
+    choices = payload.get("choices", [])
+    if not choices or choices[0].get("finish_reason") != "stop":
+        raise ValueError("Incomplete")
+    return validate_result(json.loads(choices[0]["message"]["content"]))
+
+
+PROVIDERS = {"mistral": (mistral_extract, "MISTRAL_API_KEY"),
+             "openai": (openai_extract, "OPENAI_API_KEY")}
+
+
+def extract(transcript):
+    name = os.environ.get("AI_PROVIDER", "mistral").strip().lower()
+    if name not in PROVIDERS:
+        raise ValueError("Unknown provider")
+    return PROVIDERS[name][0](transcript)
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
@@ -70,7 +106,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200,result)
 
 if __name__=="__main__":
-    if not os.environ.get("OPENAI_API_KEY"):
-        raise SystemExit("Set OPENAI_API_KEY on the development computer, never in the app.")
-    print("Private VisionHUD backend on 127.0.0.1:8765")
+    name = os.environ.get("AI_PROVIDER", "mistral").strip().lower()
+    if name not in PROVIDERS:
+        raise SystemExit("Unknown AI_PROVIDER. Choose mistral or openai.")
+    key_name = PROVIDERS[name][1]
+    if not os.environ.get(key_name):
+        raise SystemExit("Missing authorized server credential: " + key_name)
+    print("Private VisionHUD backend on 127.0.0.1:8765 (" + name + ")")
     HTTPServer(("127.0.0.1",8765),Handler).serve_forever()

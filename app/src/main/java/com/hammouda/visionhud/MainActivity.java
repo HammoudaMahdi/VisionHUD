@@ -87,7 +87,7 @@ public class MainActivity extends AppCompatActivity {
     private View brandHeader, headerDivider;
     private TextView routeSummary;
     private final Runnable finishOverview = () -> {
-        overviewUntil = 0;
+        endRouteOverview();
         followPosition();
     };
     private Route route;
@@ -128,6 +128,7 @@ public class MainActivity extends AppCompatActivity {
                 lastZeroFix = -1;
                 zeroSamples = 0;
             }
+            if (!zero && overviewUntil != 0) endRouteOverview();
             updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
@@ -560,7 +561,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateModeButton() {
         View button = findViewById(R.id.change_mode);
-        boolean enabled = canChangeMode();
+        boolean enabled = canChangeMode() && !isRouteOverview();
         button.setEnabled(enabled);
         button.setVisibility(enabled ? View.VISIBLE : View.GONE);
     }
@@ -650,10 +651,7 @@ public class MainActivity extends AppCompatActivity {
             // Show the complete route for three seconds only when stationary.
             // Movement skips the preview rather than delaying location tracking.
             if (latestFix != null && latestFix.getSpeed() == 0f) {
-                overviewUntil = SystemClock.elapsedRealtime() + 3000L;
-                map.getCamera().lookAt(result.getBoundingBox(), new GeoOrientationUpdate(null, null));
-                handler.removeCallbacks(finishOverview);
-                handler.postDelayed(finishOverview, 3000L);
+                startRouteOverview(map, result);
             }
             followPosition();
         } catch (Exception e) {
@@ -686,9 +684,8 @@ public class MainActivity extends AppCompatActivity {
                 positionIndicator.updateLocation(position);
             }
             positionIndicator.setActive(true);
-            if (overviewUntil > SystemClock.elapsedRealtime() && latestFix.getSpeed() == 0f) return;
-            overviewUntil = 0;
-            handler.removeCallbacks(finishOverview);
+            if (isRouteOverview() && latestFix.getSpeed() == 0f) return;
+            if (overviewUntil != 0) endRouteOverview();
             GeoOrientationUpdate orientation = new GeoOrientationUpdate(
                     latestFix.hasBearing() ? (double) latestFix.getBearing() : null, 0.0);
             hereMap.getCamera().lookAt(coordinates, orientation,
@@ -697,6 +694,42 @@ public class MainActivity extends AppCompatActivity {
                 findViewById(R.id.map_message).setVisibility(View.GONE);
         } catch (RuntimeException e) {
             android.util.Log.w("VisionHUD", "Position rendering failed", e);
+        }
+    }
+
+    private boolean isRouteOverview() {
+        return stage == HUD && overviewUntil != 0;
+    }
+
+    private void startRouteOverview(MapView map, Route result) {
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = SystemClock.elapsedRealtime() + 3000L;
+        updateHudChrome();
+        updateModeButton();
+        // Wait until the expanded map has been laid out before fitting the route.
+        mapPanel.post(() -> {
+            if (!isRouteOverview() || hereMap != map || route != result) return;
+            if (latestFix == null || latestFix.getSpeed() != 0f) {
+                endRouteOverview();
+                followPosition();
+                return;
+            }
+            try {
+                map.getCamera().lookAt(result.getBoundingBox(), new GeoOrientationUpdate(null, null));
+            } catch (RuntimeException e) {
+                endRouteOverview();
+                followPosition();
+            }
+        });
+        handler.postDelayed(finishOverview, 3000L);
+    }
+
+    private void endRouteOverview() {
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = 0;
+        if (stage == HUD) {
+            updateHudChrome();
+            updateModeButton();
         }
     }
 
@@ -715,6 +748,19 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateHudChrome() {
         boolean inHud = stage == HUD;
+        if (isRouteOverview()) {
+            brandHeader.setVisibility(View.GONE);
+            routeSummary.setVisibility(View.GONE);
+            headerDivider.setVisibility(View.GONE);
+            speedPanel.setVisibility(View.GONE);
+            mapPanel.setVisibility(View.VISIBLE);
+            hud.setPadding(0, 0, 0, 0);
+            return;
+        }
+        if (inHud) {
+            mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
+            speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
+        }
         boolean stopped = latestFix != null && latestFix.getSpeed() == 0f;
         boolean summaryVisible = inHud && mode != SPEED && route != null
                 && latestFix != null && latestFix.getSpeed() * 3.6f <= 1f;
@@ -825,6 +871,7 @@ public class MainActivity extends AppCompatActivity {
         renderSpeedLimit(null);
         setLimitPulse(false);
         latestFix = null;
+        if (overviewUntil != 0) endRouteOverview();
         if (positionIndicator != null) positionIndicator.setActive(false);
         updateHudChrome();
     }
@@ -906,6 +953,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        if (overviewUntil != 0) endRouteOverview();
         if (hereMap != null) hereMap.onPause();
         setLimitPulse(false);
         resumed = false;

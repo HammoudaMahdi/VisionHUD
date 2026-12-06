@@ -10,3 +10,8 @@
 - Test stationary or in an emulator. This is not a validated driver assistance system.
 - Release builds intentionally cannot use the loopback backend. Production requires authenticated HTTPS infrastructure, privacy review, age-appropriate safeguards, rate limits and cost controls.
 - First milestone: face, blinking, partial transcript, cleaned destination, cancel/clarify, German TTS. Wake word and HUD assistant not implemented yet.
+
+## Connection troubleshooting
+- Wireless debugging also requires an ADB reverse mapping to the selected device. Use `adb devices`, then `adb reverse tcp:8765 tcp:8765` (or specify the device with `adb -s SERIAL reverse tcp:8765 tcp:8765`). Verify with `adb reverse --list`. Reapply after disconnecting.
+- Check the local backend with `Invoke-RestMethod http://127.0.0.1:8765/health` from PowerShell. This checks only the local server, not provider authorization.
+- The backend logs request arrival and sanitized provider HTTP status, never transcripts, credentials or provider error bodies. The assistant speaks user-friendly error messages with Android TTS when available.

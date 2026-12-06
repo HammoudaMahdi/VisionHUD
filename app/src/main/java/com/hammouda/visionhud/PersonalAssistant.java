@@ -54,6 +54,31 @@ final class PersonalAssistant {
         });
         tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, id);
     }
+    private void report(String message, AssistantFaceView face, TextView status) {
+        cancel();
+        face.setState("idle");
+        status.setText(message);
+        speak(message, face);
+    }
+
+    private static final class BackendException extends java.io.IOException {
+        BackendException(String message) { super(message); }
+    }
+
+    private static String errorMessage(String code) {
+        switch (code) {
+            case "provider_auth": return "Der KI-Zugang konnte nicht authentifiziert werden.";
+            case "provider_access": return "Der KI-Anbieter hat den Zugriff verweigert.";
+            case "provider_billing": return "Der KI-Anbieter meldet ein Zahlungsproblem.";
+            case "provider_limit": return "Das Anfragelimit der KI wurde erreicht.";
+            case "provider_model": return "Das ausgewählte KI-Modell ist nicht verfügbar.";
+            case "provider_request": return "Der KI-Anbieter hat die Anfrage abgelehnt.";
+            case "provider_network": return "Der KI-Server kann den KI-Anbieter nicht erreichen.";
+            case "provider_response": return "Die KI hat keine gültige Antwort geliefert.";
+            default: return "Der KI-Server hat einen Fehler gemeldet.";
+        }
+    }
+
     boolean isBusy() { return busy; }
     void cancel() {
         generation++;
@@ -75,8 +100,7 @@ final class PersonalAssistant {
         if (closed) return;
         int session = generation;
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            status.setText("Spracherkennung nicht verfügbar.");
-            face.setState("idle");
+            report("Spracherkennung nicht verfügbar.", face, status);
             return;
         }
         busy = true;
@@ -95,8 +119,7 @@ final class PersonalAssistant {
                 }
                 @Override public void onError(int error) {
                     if (!valid()) return;
-                    cancel(); face.setState("idle");
-                    status.setText("Keine eindeutige Sprache erkannt. Bitte erneut versuchen.");
+                    report("Ich habe dich nicht verstanden. Bitte versuche es erneut.", face, status);
                 }
                 @Override public void onPartialResults(Bundle b) {
                     if (!valid()) return;
@@ -126,13 +149,20 @@ final class PersonalAssistant {
                                     speak("Welches Ziel meinst du?", face);
                                 } else {
                                     status.setText("Kein Ziel erkannt. Keine Suche gestartet.");
+                                    speak("Ich habe kein Ziel erkannt.", face);
                                 }
                             });
                         } catch (Exception e) {
                             main.post(() -> {
                                 if (!valid()) return;
-                                cancel(); face.setState("idle");
-                                status.setText("KI-Server nicht erreichbar oder Antwort ungültig. Bitte Ziel eingeben.");
+                                String message = e instanceof BackendException ? e.getMessage()
+                                        : e instanceof java.net.SocketTimeoutException
+                                        ? "Der KI-Server antwortet nicht rechtzeitig."
+                                        : e instanceof org.json.JSONException
+                                        ? "Der KI-Server hat keine gültige Antwort geliefert."
+                                        : "Ich kann den KI-Server nicht erreichen.";
+                                android.util.Log.w("VisionHUD", "Assistant request failed: " + e.getClass().getSimpleName());
+                                report(message + " Bitte versuche es erneut oder gib dein Ziel ein.", face, status);
                             });
                         }
                     });
@@ -146,7 +176,7 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
-            cancel(); face.setState("idle"); status.setText("Mikrofon konnte nicht gestartet werden.");
+            report("Das Mikrofon konnte nicht gestartet werden.", face, status);
         }
     }
     private static String first(Bundle b) {
@@ -168,7 +198,21 @@ final class PersonalAssistant {
         try {
             byte[] data = new JSONObject().put("transcript", transcript).toString().getBytes(StandardCharsets.UTF_8);
             try (java.io.OutputStream out = c.getOutputStream()) { out.write(data); }
-            if (c.getResponseCode() != 200) throw new java.io.IOException("Backend response");
+            int httpStatus = c.getResponseCode();
+            if (httpStatus != 200) {
+                try (InputStream in = c.getErrorStream()) {
+                    if (in == null) throw new BackendException("Der KI-Server hat einen Fehler gemeldet.");
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    byte[] buffer = new byte[1024];
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        if (bytes.size() + n > 8192) break;
+                        bytes.write(buffer, 0, n);
+                    }
+                    JSONObject error = new JSONObject(bytes.toString("UTF-8"));
+                    throw new BackendException(errorMessage(error.optString("error")));
+                }
+            }
             try (InputStream in = c.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[1024]; int n;
                 while ((n = in.read(buffer)) != -1) {

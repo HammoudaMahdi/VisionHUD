@@ -2,6 +2,8 @@
 import json
 import os
 import urllib.request
+import urllib.error
+import socket
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCHEMA = {"type":"object","properties":{
@@ -89,6 +91,13 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+    def do_GET(self):
+        if self.path != "/health":
+            self.reply(404, {"error": "not found"})
+            return
+        name = os.environ.get("AI_PROVIDER", "mistral").strip().lower()
+        self.reply(200, {"status": "ok", "provider": name})
+
     def do_POST(self):
         if self.path!="/extract":
             self.reply(404,{"error":"not found"}); return
@@ -100,9 +109,26 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
         except (ValueError,TypeError,AttributeError):
             self.reply(400,{"error":"invalid input"}); return
-        try: result=extract(transcript.strip())
-        except Exception:
-            self.reply(502,{"error":"AI unavailable"}); return
+        print("[VisionHUD] Request received", flush=True)
+        try:
+            result = extract(transcript.strip())
+        except urllib.error.HTTPError as error:
+            code = error.code
+            error.close()
+            kind = {400:"provider_request", 401:"provider_auth", 403:"provider_access",
+                    404:"provider_model", 402:"provider_billing", 429:"provider_limit"}.get(code, "provider_error")
+            print("[VisionHUD] Provider HTTP " + str(code), flush=True)
+            self.reply(502, {"error": kind})
+            return
+        except (urllib.error.URLError, TimeoutError, socket.timeout):
+            print("[VisionHUD] Provider network error", flush=True)
+            self.reply(502, {"error":"provider_network"})
+            return
+        except Exception as error:
+            print("[VisionHUD] Invalid provider response: " + type(error).__name__, flush=True)
+            self.reply(502, {"error":"provider_response"})
+            return
+        print("[VisionHUD] Request completed", flush=True)
         self.reply(200,result)
 
 if __name__=="__main__":

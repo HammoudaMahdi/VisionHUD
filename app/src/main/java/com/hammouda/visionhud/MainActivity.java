@@ -90,7 +90,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean mirrored, requestingPermission, listening, restartSession;
     private AlertDialog dialog;
     private View welcome, hud, mapPanel, speedPanel;
-    private TextView speedValue, speedStatus;
+    private TextView speedValue, speedStatus, speedLimitValue;
+    private View speedLimitPanel;
+    private final RouteSpeedLimitProvider speedLimitProvider = new RouteSpeedLimitProvider();
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expireFix = () -> showUnavailable("Warte auf GPS-Signal");
@@ -118,6 +120,7 @@ public class MainActivity extends AppCompatActivity {
             updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
+            updateSpeedLimit(location);
             handler.removeCallbacks(expireFix);
             handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
         }
@@ -151,6 +154,8 @@ public class MainActivity extends AppCompatActivity {
         speedPanel = findViewById(R.id.speed_panel);
         speedValue = findViewById(R.id.speed_value);
         speedStatus = findViewById(R.id.speed_status);
+        speedLimitValue = findViewById(R.id.speed_limit_value);
+        speedLimitPanel = findViewById(R.id.speed_limit_panel);
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
@@ -182,6 +187,7 @@ public class MainActivity extends AppCompatActivity {
         destination = null;
         destinationName = "";
         route = null;
+        speedLimitProvider.clear();
         routePending = false;
         routeAttempted = false;
         searchGeneration++;
@@ -509,6 +515,7 @@ public class MainActivity extends AppCompatActivity {
                     destination = place.getGeoCoordinates();
                     destinationName = place.getTitle();
                     route = null;
+                    speedLimitProvider.clear();
                     routeAttempted = false;
                     routePending = false;
                     stage = ASK_ORIENTATION;
@@ -591,6 +598,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     route = routes.get(0);
+                    speedLimitProvider.setRoute(route);
                     if (hereMap != null && mapSceneReady) drawRoute(hereMap, route);
                 });
     }
@@ -629,10 +637,17 @@ public class MainActivity extends AppCompatActivity {
         speedPanel.setScaleX(mirrored ? -1f : 1f);
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         ((LinearLayout) hud).setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        for (View panel : new View[]{mapPanel, speedPanel}) {
-            panel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
-                    landscape ? -1 : 0, 1f));
-        }
+        boolean combined = mode == MAP_SPEED;
+        mapPanel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
+                landscape ? -1 : 0, combined ? (landscape ? 4f : 2.5f) : 1f));
+        speedPanel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
+                landscape ? -1 : 0, 1f));
+        speedValue.setAutoSizeTextTypeUniformWithConfiguration(
+                combined ? 20 : 42, combined ? 42 : 100, 2,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        speedValue.setMaxLines(1);
+        speedLimitPanel.setVisibility(combined ? View.VISIBLE : View.GONE);
+        speedLimitValue.setText("—");
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
         speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
         renderMapPreview();
@@ -688,6 +703,13 @@ public class MainActivity extends AppCompatActivity {
         updateModeButton();
         speedValue.setText("—");
         speedStatus.setText(message);
+        speedLimitValue.setText("—");
+    }
+
+    private void updateSpeedLimit(Location location) {
+        if (mode != MAP_SPEED) return;
+        Integer limit = speedLimitProvider.findLimit(location);
+        speedLimitValue.setText(limit == null ? "—" : String.valueOf(limit));
     }
 
     private void stopLocation() {

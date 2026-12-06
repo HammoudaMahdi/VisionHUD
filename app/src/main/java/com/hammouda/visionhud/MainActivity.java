@@ -647,7 +647,7 @@ public class MainActivity extends AppCompatActivity {
                 android.util.TypedValue.COMPLEX_UNIT_SP);
         speedValue.setMaxLines(1);
         speedLimitPanel.setVisibility(combined ? View.VISIBLE : View.GONE);
-        speedLimitValue.setText("—");
+        renderSpeedLimit(null);
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
         speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
         renderMapPreview();
@@ -703,13 +703,31 @@ public class MainActivity extends AppCompatActivity {
         updateModeButton();
         speedValue.setText("—");
         speedStatus.setText(message);
-        speedLimitValue.setText("—");
+        renderSpeedLimit(null);
     }
 
     private void updateSpeedLimit(Location location) {
         if (mode != MAP_SPEED) return;
         Integer limit = speedLimitProvider.findLimit(location);
-        speedLimitValue.setText(limit == null ? "—" : String.valueOf(limit));
+        renderSpeedLimit(limit);
+    }
+
+    private void renderSpeedLimit(Integer limit) {
+        if (limit == null || (limit <= 0 && limit != RouteSpeedLimitProvider.UNLIMITED)) {
+            speedLimitValue.setBackground(null);
+            speedLimitValue.setTextColor(0xffB0BEC5);
+            speedLimitValue.setText("—");
+            speedLimitValue.setContentDescription("Kartenlimit unbekannt");
+        } else if (limit == RouteSpeedLimitProvider.UNLIMITED) {
+            speedLimitValue.setBackgroundResource(R.drawable.speed_limit_unlimited);
+            speedLimitValue.setText("");
+            speedLimitValue.setContentDescription("Kein allgemeines Tempolimit laut Kartendaten (Test)");
+        } else {
+            speedLimitValue.setBackgroundResource(R.drawable.speed_limit_sign);
+            speedLimitValue.setTextColor(Color.BLACK);
+            speedLimitValue.setText(String.valueOf(limit));
+            speedLimitValue.setContentDescription("Kartenlimit " + limit + " Kilometer pro Stunde (Test)");
+        }
     }
 
     private void stopLocation() {

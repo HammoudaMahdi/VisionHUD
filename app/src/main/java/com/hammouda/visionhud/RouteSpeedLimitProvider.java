@@ -18,6 +18,9 @@ import java.util.Objects;
  * Not road-network map matching or a validated driver assistance function.
  */
 final class RouteSpeedLimitProvider {
+    // Reserved for an explicit unlimited flag from a verified data source.
+    // Explore Span does not document zero as unlimited: keep zero unknown.
+    static final int UNLIMITED = -1;
     private static final double METERS_PER_DEGREE = 111195.0;
     private static final double MAX_ACCURACY_METERS = 10.0;
     private static final double MAX_DISTANCE_METERS = 15.0;

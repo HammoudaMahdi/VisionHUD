@@ -113,10 +113,19 @@
                     android:text="Kartenlimit (Test)" android:textColor="#B0BEC5"
                     android:textSize="10sp" android:gravity="center"/>
                 <TextView android:id="@+id/speed_limit_value"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:gravity="center" android:text="—" android:textColor="#FFFFFF"
-                    android:textSize="24sp" android:fontFamily="sans-serif-medium"
-                    android:contentDescription="Geschwindigkeitsbegrenzung aus Testkartendaten"/>
+                    android:layout_width="52dp"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="2dp"
+                    android:gravity="center" android:text="—" android:textColor="#B0BEC5"
+                    android:textSize="22sp" android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:padding="7dp"
+                    android:maxLines="1"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="12sp"
+                    android:autoSizeMaxTextSize="22sp"
+                    android:autoSizeStepGranularity="1sp"
+                    android:contentDescription="Kartenlimit unbekannt"/>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

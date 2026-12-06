@@ -8,6 +8,7 @@
     android:orientation="vertical"
     android:background="#000000">
     <TextView
+        android:id="@+id/brand_header"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
@@ -17,7 +18,17 @@
         android:textColor="#AAB8C9"
         android:fontFamily="sans-serif-medium"
         android:textSize="11sp"/>
+    <TextView
+        android:id="@+id/route_summary"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:textColor="#C5D8F0"
+        android:textSize="13sp"
+        android:paddingBottom="4dp"
+        android:visibility="gone"/>
     <View
+        android:id="@+id/header_divider"
         android:layout_width="match_parent"
         android:layout_height="2dp"
         android:layout_marginStart="24dp"
@@ -139,5 +150,5 @@
         android:textColor="#FFFFFF"
         android:textAllCaps="false"
         android:text="Modus ändern"
-        android:visibility="invisible"/>
+        android:visibility="gone"/>
 </LinearLayout>

@@ -88,6 +88,7 @@ public class MainActivity extends AppCompatActivity {
     private long overviewUntil;
     private android.animation.ObjectAnimator limitPulse;
     private View brandHeader, headerDivider;
+    private boolean navigationBarHidden;
     private TextView routeSummary;
     private final Runnable finishOverview = () -> {
         endRouteOverview();
@@ -800,7 +801,34 @@ public class MainActivity extends AppCompatActivity {
         updateHudChrome();
     }
 
+    private void updateNavigationBar() {
+        boolean moving = false;
+        if (resumed && stage == HUD && latestFix != null && latestFix.hasSpeed()) {
+            long age = (SystemClock.elapsedRealtimeNanos()
+                    - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+            float speed = latestFix.getSpeed();
+            moving = age >= 0 && age < FIX_TIMEOUT_MS && Float.isFinite(speed) && speed > 0f;
+        }
+        setNavigationBarHidden(moving);
+    }
+
+    private void setNavigationBarHidden(boolean hidden) {
+        if (navigationBarHidden == hidden) return;
+        androidx.core.view.WindowInsetsControllerCompat controller =
+                ViewCompat.getWindowInsetsController(getWindow().getDecorView());
+        if (controller == null) return;
+        controller.setSystemBarsBehavior(
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (hidden) {
+            controller.hide(WindowInsetsCompat.Type.navigationBars());
+        } else {
+            controller.show(WindowInsetsCompat.Type.navigationBars());
+        }
+        navigationBarHidden = hidden;
+    }
+
     private void updateHudChrome() {
+        updateNavigationBar();
         boolean inHud = stage == HUD;
         if (isRouteOverview()) {
             brandHeader.setVisibility(View.GONE);
@@ -988,6 +1016,7 @@ public class MainActivity extends AppCompatActivity {
         handler.removeCallbacks(finishOverview);
         overviewUntil = 0;
         latestFix = null;
+        setNavigationBarHidden(false);
         setLimitPulse(false);
         if (listening && locationManager != null) locationManager.removeUpdates(listener);
         listening = false;
@@ -1010,6 +1039,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        updateNavigationBar();
         if (hereMap != null) hereMap.onResume();
     }
 
@@ -1019,6 +1049,7 @@ public class MainActivity extends AppCompatActivity {
         if (hereMap != null) hereMap.onPause();
         setLimitPulse(false);
         resumed = false;
+        setNavigationBarHidden(false);
         super.onPause();
     }
 

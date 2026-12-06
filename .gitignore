@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Mahdi Hammouda. All rights reserved.
+# This VisionHUD source code is the property of Mahdi Hammouda.
 *.iml
 .gradle
 /local.properties
@@ -13,3 +15,5 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+/app/libs/*.aar

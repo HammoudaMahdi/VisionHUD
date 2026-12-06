@@ -5,23 +5,22 @@
 package com.hammouda.visionhud;
 
 import android.Manifest;
-import android.content.Intent;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.text.InputType;
+import com.here.sdk.core.GeoCoordinates;
+import com.here.sdk.core.LanguageCode;
+import com.here.sdk.core.GeoOrientationUpdate;
+import com.here.sdk.core.engine.AuthenticationMode;
+import com.here.sdk.core.engine.SDKOptions;
+import com.here.sdk.core.engine.SDKNativeEngine;
+import com.here.sdk.core.errors.InstantiationErrorException;
+import com.here.sdk.mapview.*;
+import com.here.sdk.search.*;
+import com.here.sdk.routing.*;
+import java.util.Arrays;
 import android.content.pm.ApplicationInfo;
 import android.widget.Toast;
-import androidx.activity.result.ActivityResultLauncher;
-import androidx.activity.result.contract.ActivityResultContracts;
-import com.google.android.gms.maps.CameraUpdateFactory;
-import com.google.android.gms.maps.SupportMapFragment;
-import com.google.android.gms.maps.model.LatLng;
-import com.google.android.gms.maps.model.MarkerOptions;
-import com.google.android.gms.maps.model.MapStyleOptions;
-import com.google.android.libraries.places.api.Places;
-import com.google.android.libraries.places.api.model.AutocompletePrediction;
-import com.google.android.libraries.places.api.model.AutocompleteSessionToken;
-import com.google.android.libraries.places.api.model.Place;
-import com.google.android.libraries.places.api.net.FetchPlaceRequest;
-import com.google.android.libraries.places.widget.PlaceAutocomplete;
-import java.util.Collections;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ActivityInfo;
@@ -62,37 +61,75 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_LOCATION = 100;
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
-            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6;
+            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6,
+            ASK_SPEED_LIMIT = 7;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
+    private static final String VOICE_GUIDANCE = "voice_guidance";
+    private VoiceGuidanceManager voiceGuidance;
     private long lastZeroFix = -1;
     private int zeroSamples;
-    private LatLng destination;
-    private boolean searchInProgress;
-    private final ActivityResultLauncher<Intent> destinationSearch = registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(), result -> {
-                searchInProgress = false;
-                if (this.stage != SEARCH_DESTINATION) return;
-                if (result.getResultCode() != RESULT_OK || result.getData() == null) {
-                    this.stage = CHOOSE_MODE;
-                    renderStage();
-                    return;
-                }
-                resolveDestination(result.getData());
-            });
+    private static final double DEMO_LATITUDE = 48.1374;
+    private static final double DEMO_LONGITUDE = 11.5755;
+
+    // Create native HERE objects only after initializeHere() succeeds.
+    private GeoCoordinates demoOrigin() {
+        return new GeoCoordinates(DEMO_LATITUDE, DEMO_LONGITUDE);
+    }
+    private GeoCoordinates destination;
+    private String destinationName = "";
+    private SearchEngine searchEngine;
+    private RoutingEngine routingEngine;
+    private MapView hereMap;
+    private boolean mapSceneReady;
+    private LocationIndicator positionIndicator;
+    private MapMarker destinationMarker;
+    private Location latestFix;
+    private long overviewUntil;
+    private android.animation.ObjectAnimator limitPulse;
+    private View brandHeader, headerDivider;
+    private boolean navigationBarHidden;
+    private TextView routeSummary;
+    private final Runnable finishOverview = () -> {
+        endRouteOverview();
+        followPosition();
+    };
+    private Route route;
+    private boolean routePending;
+    private MapPolyline routeLine;
+    private java.util.List<GeoCoordinates> routeVertices = java.util.Collections.emptyList();
+    private boolean offRoute;
+    private int offRouteSamples;
+    private long lastRouteCheckFix = -1;
+    private long nextRouteRequestAt;
+    private static final long ROUTE_RETRY_MS = 10000;
+    private Integer lastKnownLimit;
+    private android.animation.ValueAnimator positionAnimation;
+    private double displayedLat, displayedLon;
+    private Double displayedBearing;
+    private boolean hasDisplayedPosition;
+    private long displayedFixTime = -1;
+    private boolean routeAttempted;
+    private boolean resumed;
+    private int searchGeneration;
+    private int routeGeneration;
     private int stage, mode = SPEED;
     private boolean mirrored, requestingPermission, listening, restartSession;
     private AlertDialog dialog;
     private View welcome, hud, mapPanel, speedPanel;
-    private TextView speedValue, speedStatus;
+    private TextView speedValue, speedStatus, speedLimitValue;
+    private View speedLimitPanel, speedReadout, speedLimitDivider;
+    private TextView speedLimitLabel;
+    private boolean standaloneSpeedLimit;
+    private final RouteSpeedLimitProvider speedLimitProvider = new RouteSpeedLimitProvider();
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable expireFix = () -> showUnavailable("Warte auf GPS-Signal");
 
     private final LocationListener listener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
-            if (!listening || stage != HUD) return;
+            if (!listening || stage != HUD || !resumed) return;
             long ageMs = (SystemClock.elapsedRealtimeNanos()
                     - location.getElapsedRealtimeNanos()) / 1000000L;
             if (!location.hasSpeed() || ageMs < 0 || ageMs >= FIX_TIMEOUT_MS
@@ -100,6 +137,7 @@ public class MainActivity extends AppCompatActivity {
                 showUnavailable("Keine aktuellen GPS-Daten");
                 return;
             }
+            latestFix = new Location(location);
             boolean zero = location.getSpeed() == 0f;
             if (zero) {
                 long fix = location.getElapsedRealtimeNanos() / 1000000L;
@@ -110,9 +148,18 @@ public class MainActivity extends AppCompatActivity {
                 lastZeroFix = -1;
                 zeroSamples = 0;
             }
+            if (!zero && overviewUntil != 0) endRouteOverview();
             updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
+            if (mode != SPEED) requestRouteIfReady();
+            updateSpeedLimit(location);
+            if (mode != SPEED && voiceGuidance != null) {
+                if (offRoute || (routePending && route != null)) voiceGuidance.suspend();
+                else voiceGuidance.onLocation(location);
+            }
+            updateHudChrome();
+            if (mode != SPEED) followPosition();
             handler.removeCallbacks(expireFix);
             handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
         }
@@ -140,12 +187,25 @@ public class MainActivity extends AppCompatActivity {
             return insets;
         });
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        voiceGuidance = new VoiceGuidanceManager(this);
+        voiceGuidance.setEnabled(prefs.getBoolean(VOICE_GUIDANCE, true));
         welcome = findViewById(R.id.welcome);
         hud = findViewById(R.id.hud);
         mapPanel = findViewById(R.id.map_panel);
         speedPanel = findViewById(R.id.speed_panel);
         speedValue = findViewById(R.id.speed_value);
         speedStatus = findViewById(R.id.speed_status);
+        speedLimitValue = findViewById(R.id.speed_limit_value);
+        speedLimitPanel = findViewById(R.id.speed_limit_panel);
+        speedReadout = findViewById(R.id.speed_readout);
+        speedLimitDivider = findViewById(R.id.speed_limit_divider);
+        speedLimitPanel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r-l != or-ol || b-t != ob-ot) resizeSpeedLimitSign();
+        });
+        speedLimitLabel = findViewById(R.id.speed_limit_label);
+        brandHeader = findViewById(R.id.brand_header);
+        headerDivider = findViewById(R.id.header_divider);
+        routeSummary = findViewById(R.id.route_summary);
         locationManager = (LocationManager) getSystemService(LOCATION_SERVICE);
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
@@ -156,22 +216,43 @@ public class MainActivity extends AppCompatActivity {
         } else {
             stage = state.getInt("stage");
             mode = state.getInt("mode", SPEED);
+            standaloneSpeedLimit = state.getBoolean("standaloneSpeedLimit", false);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
-            searchInProgress = state.getBoolean("searchInProgress");
-            if (state.containsKey("destinationLat")) destination = new LatLng(
-                    state.getDouble("destinationLat"), state.getDouble("destinationLng"));
+            destinationName = state.getString("destinationName", "");
+            if (state.containsKey("destinationLat")) {
+                if (initializeHere()) {
+                    destination = new GeoCoordinates(state.getDouble("destinationLat"),
+                            state.getDouble("destinationLng"));
+                } else {
+                    stage = SEARCH_DESTINATION;
+                    destinationName = "";
+                }
+            }
             renderStage();
         }
     }
 
     private void beginSession() {
         stopLocation();
+        routeSummary.setText("");
+        standaloneSpeedLimit = false;
+        if (voiceGuidance != null) voiceGuidance.clearRoute();
         destination = null;
+        destinationName = "";
+        route = null;
+        resetNavigationTracking();
+        speedLimitProvider.clear();
+        routePending = false;
+        routeAttempted = false;
+        searchGeneration++;
+        routeGeneration++;
+        destroyMap();
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
-        else stage = mirrored ? ASK_ORIENTATION : ASK_SESSION_MIRROR;
+        else stage = mirrored ? CHOOSE_MODE : ASK_SESSION_MIRROR;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         renderStage();
     }
 
@@ -185,6 +266,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         hud.setVisibility(View.GONE);
+        updateHudChrome();
         welcome.setVisibility(View.VISIBLE);
         findViewById(R.id.change_mode).setVisibility(View.GONE);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -202,12 +284,16 @@ public class MainActivity extends AppCompatActivity {
                 ask("HUD-Modus", "Soll das HUD für diesen Start spiegelverkehrt angezeigt werden?",
                         () -> selectMirror(true), () -> selectMirror(false));
                 break;
+            case ASK_SPEED_LIMIT:
+                ask("Tempolimit", "Soll zusätzlich zur aktuellen Geschwindigkeit das Tempolimit angezeigt werden? Ohne Routendaten ist das Kartenlimit derzeit nicht verfügbar.",
+                        () -> selectStandaloneSpeedLimit(true), () -> selectStandaloneSpeedLimit(false));
+                break;
             case ASK_ORIENTATION:
                 ask("Querformat", "Möchtest du für das volle VisionHUD-Erlebnis das Querformat aktivieren?",
                         () -> selectOrientation(true), () -> selectOrientation(false));
                 break;
             case SEARCH_DESTINATION:
-                if (!searchInProgress) showDestinationPrompt();
+                showDestinationPrompt();
                 break;
             case CHOOSE_MODE:
                 showModePicker();
@@ -314,11 +400,17 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void selectStandaloneSpeedLimit(boolean enabled) {
+        standaloneSpeedLimit = enabled;
+        stage = ASK_ORIENTATION;
+        renderStage();
+    }
+
     private void selectOrientation(boolean landscape) {
-        stage = CHOOSE_MODE;
+        stage = HUD;
         setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-        renderStage();
+        openHud();
     }
 
     private void saveBrightness(boolean enabled) {
@@ -344,14 +436,14 @@ public class MainActivity extends AppCompatActivity {
 
     private void selectMirror(boolean enabled) {
         mirrored = enabled;
-        stage = ASK_ORIENTATION;
+        stage = CHOOSE_MODE;
         renderStage();
     }
 
     private void showModePicker() {
         LinearLayout content = newDialogContent("DISPLAY / INHALTE",
                 "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
-        String[] titles = {"Google Maps", "Maps + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
+        String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
                 "GPS-basierte Geschwindigkeitsanzeige",
@@ -384,11 +476,9 @@ public class MainActivity extends AppCompatActivity {
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
                     mode = choice;
-                    if (mode == SPEED) openHud();
-                    else {
-                        stage = SEARCH_DESTINATION;
-                        renderStage();
-                    }
+                    standaloneSpeedLimit = false;
+                    stage = mode == SPEED ? ASK_SPEED_LIMIT : SEARCH_DESTINATION;
+                    renderStage();
                 });
             }
         }
@@ -397,74 +487,120 @@ public class MainActivity extends AppCompatActivity {
 
     private void showDestinationPrompt() {
         LinearLayout content = newDialogContent("NAVIGATION",
-                "Wohin?", "Suche nach einer Adresse oder einem Ort.");
+                "Wohin?", "Adresse oder Ort eingeben. Start: aktueller GPS-Standort.");
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        input.setHint("Adresse, Ort oder POI");
+        input.setHintTextColor(0xff9aa9bc);
+        input.setTextColor(Color.WHITE);
+        input.setTextSize(17);
+        input.setPadding(dp(12), dp(12), dp(12), dp(12));
+        input.setBackground(panel(0xff202d3d, 8, 0xff52647a));
+        LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
+        inputParams.topMargin = dp(14);
+        content.addView(input, inputParams);
+        android.widget.CheckBox voice = new android.widget.CheckBox(this);
+        voice.setText("Sprachhinweise (Deutsch, experimentell)");
+        voice.setTextColor(Color.WHITE);
+        voice.setChecked(prefs.getBoolean(VOICE_GUIDANCE, true));
+        voice.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean(VOICE_GUIDANCE, checked).apply();
+            voiceGuidance.setEnabled(checked);
+        });
+        content.addView(voice, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         content.addView(actions);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
         addAction(actions, "Zurück", false, () -> {
+            searchGeneration++;
             stage = CHOOSE_MODE;
             renderStage();
         });
-        addAction(actions, "Ziel suchen", true, this::launchDestinationSearch);
+        Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
+        addAction(actions, "Suchen", true, search);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            search.run();
+            return true;
+        });
+        content.addView(results);
         showCustomDialog(content);
     }
 
-    private String mapsKey() {
+    private boolean initializeHere() {
+        if (searchEngine != null && routingEngine != null) return true;
         try {
             ApplicationInfo info = getPackageManager().getApplicationInfo(
                     getPackageName(), PackageManager.GET_META_DATA);
-            return info.metaData == null ? "" : info.metaData.getString("com.google.android.geo.API_KEY", "");
-        } catch (PackageManager.NameNotFoundException e) {
-            return "";
+            String id = info.metaData.getString("visionhud.HERE_ACCESS_KEY_ID", "");
+            String secret = info.metaData.getString("visionhud.HERE_ACCESS_KEY_SECRET", "");
+            if (id.trim().isEmpty() || secret.trim().isEmpty()) return false;
+            if (SDKNativeEngine.getSharedInstance() == null) {
+                SDKNativeEngine.makeSharedInstance(getApplicationContext(),
+                        new SDKOptions(AuthenticationMode.withKeySecret(id, secret)));
+            }
+            if (searchEngine == null) searchEngine = new SearchEngine();
+            if (routingEngine == null) routingEngine = new RoutingEngine();
+            return true;
+        } catch (PackageManager.NameNotFoundException | InstantiationErrorException | RuntimeException e) {
+            return false;
         }
     }
 
-    private void launchDestinationSearch() {
-        String key = mapsKey();
-        if (key.trim().isEmpty()) {
-            Toast.makeText(this, "Google Maps ist noch nicht konfiguriert.", Toast.LENGTH_LONG).show();
+    private void searchDestinations(String query, LinearLayout results) {
+        results.removeAllViews();
+        int request = ++searchGeneration;
+        if (query.length() < 3) {
+            results.addView(label("Bitte mindestens drei Zeichen eingeben.", 14, 0xffc7d2df, "sans-serif"));
             return;
         }
-        try {
-            if (!Places.isInitialized()) Places.initializeWithNewPlacesApiEnabled(getApplicationContext(), key);
-            Intent intent = new PlaceAutocomplete.IntentBuilder().build(this);
-            searchInProgress = true;
-            if (dialog != null) { dialog.dismiss(); dialog = null; }
-            destinationSearch.launch(intent);
-        } catch (RuntimeException e) {
-            searchInProgress = false;
-            Toast.makeText(this, "Zielsuche konnte nicht geöffnet werden.", Toast.LENGTH_LONG).show();
-            renderStage();
-        }
-    }
-
-    private void resolveDestination(Intent data) {
-        AutocompletePrediction prediction = PlaceAutocomplete.getPredictionFromIntent(data);
-        if (prediction == null) {
-            stage = CHOOSE_MODE;
-            renderStage();
+        if (!initializeHere()) {
+            results.addView(label("HERE SDK oder Zugangsdaten fehlen.", 14, 0xffc7d2df, "sans-serif"));
             return;
         }
-        AutocompleteSessionToken token = PlaceAutocomplete.getSessionTokenFromIntent(data);
-        FetchPlaceRequest.Builder request = FetchPlaceRequest.builder(prediction.getPlaceId(),
-                Collections.singletonList(Place.Field.LOCATION));
-        if (token != null) request.setSessionToken(token);
-        Places.createClient(this).fetchPlace(request.build()).addOnSuccessListener(response -> {
-            if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION) return;
-            destination = response.getPlace().getLocation();
-            if (destination == null) {
-                destinationError();
+        results.addView(label("Suche läuft …", 14, 0xffc7d2df, "sans-serif"));
+        SearchOptions options = new SearchOptions();
+        options.languageCode = LanguageCode.DE_DE;
+        options.maxItems = 6;
+        TextQuery textQuery = new TextQuery(query, new TextQuery.Area(demoOrigin()));
+        searchEngine.searchByText(textQuery, options, (error, places) -> {
+            if (isFinishing() || isDestroyed() || stage != SEARCH_DESTINATION || request != searchGeneration) return;
+            results.removeAllViews();
+            if (error != null || places == null || places.isEmpty()) {
+                results.addView(label(error == null ? "Keine Treffer." : "Suche fehlgeschlagen: " + error.name(),
+                        14, 0xffc7d2df, "sans-serif"));
                 return;
             }
-            openHud();
-        }).addOnFailureListener(error -> {
-            if (!isFinishing() && !isDestroyed() && stage == SEARCH_DESTINATION) destinationError();
+            for (Place place : places) {
+                if (place.getGeoCoordinates() == null) continue;
+                TextView item = label(place.getTitle() + "\n" + place.getAddress().addressText,
+                        16, Color.WHITE, "sans-serif");
+                item.setPadding(dp(12), dp(12), dp(12), dp(12));
+                item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                        panel(0xff202d3d, 8, 0xff3d5168), null));
+                LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+                params.topMargin = dp(8);
+                results.addView(item, params);
+                item.setFocusable(true);
+                item.setOnClickListener(v -> {
+                    searchGeneration++;
+                    destination = place.getGeoCoordinates();
+                    destinationName = place.getTitle();
+                    route = null;
+                    resetNavigationTracking();
+                    routeGeneration++;
+                    speedLimitProvider.clear();
+                    routeAttempted = false;
+                    routePending = false;
+                    stage = ASK_ORIENTATION;
+                    renderStage();
+                });
+            }
         });
-    }
-
-    private void destinationError() {
-        Toast.makeText(this, "Ziel konnte nicht geladen werden. Bitte erneut suchen.", Toast.LENGTH_LONG).show();
-        renderStage();
     }
 
     private void openHud() {
@@ -481,48 +617,496 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateModeButton() {
         View button = findViewById(R.id.change_mode);
-        boolean enabled = canChangeMode();
+        boolean enabled = canChangeMode() && !isRouteOverview();
         button.setEnabled(enabled);
-        button.setVisibility(enabled ? View.VISIBLE : View.INVISIBLE);
+        button.setVisibility(enabled ? View.VISIBLE : View.GONE);
     }
 
     private void renderMapPreview() {
-        View container = findViewById(R.id.map_container);
+        FrameLayout container = findViewById(R.id.map_container);
         TextView message = findViewById(R.id.map_message);
         container.setVisibility(View.GONE);
         message.setVisibility(View.VISIBLE);
-        message.setScaleX(mirrored ? -1f : 1f);
+        mapPanel.setScaleX(mirrored ? -1f : 1f);
+        message.setScaleX(1f);
         if (mode == SPEED) return;
-        if (destination == null || mapsKey().trim().isEmpty()) {
-            message.setText("Kein Ziel verfügbar");
+        if (destination == null || !initializeHere()) {
+            message.setText("Karte nicht verfügbar");
             return;
         }
-        // Keep the Google map and its provider attribution in their original orientation.
-        if (mirrored) {
-            message.setText("Ziel ausgewählt\nPHUD-Vorschau · keine Zielführung");
-            return;
-        }
-        message.setVisibility(View.GONE);
+        message.setText("Karte wird geladen …");
         container.setVisibility(View.VISIBLE);
-        SupportMapFragment fragment = (SupportMapFragment) getSupportFragmentManager()
-                .findFragmentById(R.id.map_container);
-        if (fragment == null) {
-            fragment = SupportMapFragment.newInstance();
-            getSupportFragmentManager().beginTransaction()
-                    .add(R.id.map_container, fragment).commitNow();
+        if (hereMap == null) {
+            MapViewOptions options = new MapViewOptions();
+            options.renderMode = MapRenderMode.TEXTURE;
+            MapView map = new MapView(this, options);
+            hereMap = map;
+            container.addView(map, new FrameLayout.LayoutParams(-1, -1));
+            map.onCreate(null);
+            if (resumed) map.onResume();
+            map.setOnTouchListener((v, event) -> true);
+            map.getMapScene().loadScene(MapScheme.NORMAL_NIGHT, error -> {
+                if (isDestroyed() || hereMap != map || stage != HUD) return;
+                if (error != null) {
+                    message.setText("Karte konnte nicht geladen werden: " + error.name());
+                    return;
+                }
+                mapSceneReady = true;
+                showDestinationMarker(map);
+                container.setVisibility(View.VISIBLE);
+                if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
+                if (route != null) drawRoute(map, route, !offRoute && !routePending);
+                else if (latestFix != null) followPosition();
+                else {
+                    message.setVisibility(View.VISIBLE);
+                    message.setText("Warte auf GPS-Startposition …");
+                }
+            });
         }
-        fragment.getMapAsync(map -> {
-            if (isDestroyed() || stage != HUD || mirrored || mode == SPEED || destination == null) return;
-            map.clear();
-            map.getUiSettings().setAllGesturesEnabled(false);
-            map.getUiSettings().setMapToolbarEnabled(false);
-            map.setMapStyle(new MapStyleOptions("[{\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#202833\"}]},{\"elementType\":\"labels.text.fill\",\"stylers\":[{\"color\":\"#c3cdd8\"}]},{\"elementType\":\"labels.text.stroke\",\"stylers\":[{\"color\":\"#17202a\"}]},{\"featureType\":\"road\",\"elementType\":\"geometry\",\"stylers\":[{\"color\":\"#53657a\"}]}]"));
-            map.addMarker(new MarkerOptions().position(destination));
-            map.moveCamera(CameraUpdateFactory.newLatLngZoom(destination, 15f));
+        if (mapSceneReady && (!routeAttempted || routePending || route != null)) {
+            message.setVisibility(View.GONE);
+        }
+        requestRouteIfReady();
+        if (offRoute || (routePending && route != null)) showRouteStatus();
+    }
+
+    private void resetNavigationTracking() {
+        routeVertices = java.util.Collections.emptyList();
+        offRoute = false;
+        offRouteSamples = 0;
+        lastRouteCheckFix = -1;
+        nextRouteRequestAt = 0;
+        lastKnownLimit = null;
+        stopPositionAnimation(true);
+    }
+
+    private void checkRouteDeviation(Location fix) {
+        if (route == null || routeVertices.size() < 2) return;
+        long timestamp = fix.getElapsedRealtimeNanos();
+        if (timestamp <= lastRouteCheckFix) return;
+        lastRouteCheckFix = timestamp;
+        double lat = fix.getLatitude(), lon = fix.getLongitude();
+        double lonScale = 111195.0 * Math.cos(Math.toRadians(lat));
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int i = 1; i < routeVertices.size(); i++) {
+            GeoCoordinates a = routeVertices.get(i - 1), b = routeVertices.get(i);
+            nearest = Math.min(nearest, RouteSpeedLimitProvider.distanceToSegment(
+                    (a.longitude - lon) * lonScale, (a.latitude - lat) * 111195.0,
+                    (b.longitude - lon) * lonScale, (b.latitude - lat) * 111195.0));
+        }
+        // Confirm departure on three distinct good fixes, not a single GPS jump.
+        double threshold = Math.max(40.0, 2.0 * fix.getAccuracy() + 10.0);
+        if (nearest > threshold && fix.getSpeed() > 0.5f) {
+            if (++offRouteSamples >= 3) offRoute = true;
+        } else {
+            offRouteSamples = 0;
+            if (nearest < Math.max(20.0, fix.getAccuracy() + 5.0)) offRoute = false;
+        }
+    }
+
+    private void showRouteStatus() {
+        TextView message = findViewById(R.id.map_message);
+        if (route != null && (offRoute || routePending)) {
+            message.setText(routePending ? "Route wird neu berechnet …"
+                    : "Route nicht aktuell · Neuberechnung ausstehend");
+            message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            message.setVisibility(View.VISIBLE);
+        } else if (route != null) {
+            message.setGravity(Gravity.CENTER);
+            message.setVisibility(View.GONE);
+        }
+    }
+
+    private void requestRouteIfReady() {
+        if (mode == SPEED || stage != HUD || destination == null || routingEngine == null
+                || latestFix == null || !latestFix.hasAccuracy() || latestFix.getAccuracy() > 35
+                || latestFix.getAccuracy() <= 0 || !Float.isFinite(latestFix.getAccuracy())) return;
+        long age = (SystemClock.elapsedRealtimeNanos() - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+        if (age < 0 || age >= FIX_TIMEOUT_MS) return;
+        checkRouteDeviation(latestFix);
+        if (route != null) showRouteStatus();
+        if (routePending || (route != null && !offRoute)
+                || SystemClock.elapsedRealtime() < nextRouteRequestAt) return;
+        final boolean replacing = route != null;
+        TextView message = findViewById(R.id.map_message);
+        GeoCoordinates origin = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
+        routeAttempted = true;
+        routePending = true;
+        nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
+        if (replacing) {
+            if (voiceGuidance != null) voiceGuidance.suspend();
+            showRouteStatus();
+        }
+        int generation = ++routeGeneration;
+        RoutingOptions options = new RoutingOptions();
+        options.textOptions.language = LanguageCode.DE_DE;
+        routingEngine.calculateRoute(Arrays.asList(new Waypoint(origin), new Waypoint(destination)),
+                options, (error, routes) -> {
+                    if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
+                    routePending = false;
+                    nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
+                    if (error != null || routes == null || routes.isEmpty()) {
+                        if (replacing) {
+                            showRouteStatus();
+                        } else {
+                            message.setGravity(Gravity.CENTER);
+                            message.setVisibility(View.VISIBLE);
+                            message.setText("Keine Route verfügbar · neuer Versuch folgt"
+                                    + (error == null ? "" : "\n" + error.name()));
+                        }
+                        return;
+                    }
+                    route = routes.get(0);
+                    routeVertices = route.getGeometry().vertices;
+                    offRoute = false;
+                    offRouteSamples = 0;
+                    lastRouteCheckFix = -1;
+                    speedLimitProvider.setRoute(route);
+                    if (voiceGuidance != null) voiceGuidance.setRoute(route);
+                    updateRouteSummary();
+                    if (hereMap != null && mapSceneReady) drawRoute(hereMap, route, !replacing);
+                    if (latestFix != null) {
+                        long fixAge = (SystemClock.elapsedRealtimeNanos()
+                                - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+                        if (fixAge >= 0 && fixAge < FIX_TIMEOUT_MS) updateSpeedLimit(latestFix);
+                    }
+                });
+    }
+
+    private void showDestinationMarker(MapView map) {
+        if (destination == null || destinationMarker != null) return;
+        try {
+            // Fixed destination pin: the lower tip anchors to the selected coordinates.
+            int width = dp(34), height = dp(44);
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    width, height, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+            canvas.scale(width / 34f, height / 44f);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            android.graphics.Path pin = new android.graphics.Path();
+            pin.moveTo(17f, 42f);
+            pin.cubicTo(13f, 35f, 2f, 25f, 2f, 17f);
+            pin.cubicTo(2f, -2f, 32f, -2f, 32f, 17f);
+            pin.cubicTo(32f, 25f, 21f, 35f, 17f, 42f);
+            pin.close();
+            paint.setColor(0xffE53935);
+            canvas.drawPath(pin, paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(1.6f);
+            paint.setColor(android.graphics.Color.WHITE);
+            canvas.drawPath(pin, paint);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            canvas.drawCircle(17f, 16f, 5f, paint);
+            MapImage image = MapImageFactory.fromBitmap(bitmap);
+            MapMarker marker = new MapMarker(destination, image,
+                    new com.here.sdk.core.Anchor2D(0.5f, 42f / 44f));
+            map.getMapScene().addMapMarker(marker);
+            destinationMarker = marker;
+        } catch (RuntimeException e) {
+            android.util.Log.w("VisionHUD", "Destination marker unavailable", e);
+        }
+    }
+
+    private void drawRoute(MapView map, Route result, boolean showOverview) {
+        try {
+            MapPolyline line = new MapPolyline(result.getGeometry(),
+                    new MapPolyline.SolidRepresentation(
+                            new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 8),
+                            com.here.sdk.core.Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
+            map.getMapScene().addMapPolyline(line);
+            if (routeLine != null) map.getMapScene().removeMapPolyline(routeLine);
+            routeLine = line;
+            showRouteStatus();
+            // Show the complete route for three seconds only when stationary.
+            // Movement skips the preview rather than delaying location tracking.
+            if (showOverview && latestFix != null && latestFix.getSpeed() == 0f) {
+                startRouteOverview(map, result);
+            }
+            followPosition();
+        } catch (Exception e) {
+            TextView message = findViewById(R.id.map_message);
+            message.setVisibility(View.VISIBLE);
+            message.setText("Route berechnet, Darstellung fehlgeschlagen");
+        }
+    }
+
+    private void stopPositionAnimation(boolean reset) {
+        if (positionAnimation != null) {
+            positionAnimation.cancel();
+            positionAnimation = null;
+        }
+        if (reset) {
+            hasDisplayedPosition = false;
+            displayedFixTime = -1;
+            displayedBearing = null;
+        }
+    }
+
+    private void followPosition() {
+        if (stage != HUD || !mapSceneReady || hereMap == null || latestFix == null || !resumed) return;
+        long age = (SystemClock.elapsedRealtimeNanos() - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+        if (age < 0 || age >= FIX_TIMEOUT_MS || !latestFix.hasAccuracy()
+                || !Float.isFinite(latestFix.getAccuracy()) || latestFix.getAccuracy() <= 0
+                || latestFix.getAccuracy() > 35) {
+            stopPositionAnimation(true);
+            if (positionIndicator != null) positionIndicator.setActive(false);
+            return;
+        }
+        Location fix = new Location(latestFix);
+        double lat = fix.getLatitude(), lon = fix.getLongitude();
+        if (!Double.isFinite(lat) || !Double.isFinite(lon)) return;
+        Double bearing = displayedBearing;
+        if (fix.hasBearing() && Float.isFinite(fix.getBearing()) && fix.getSpeed() > 1.0f)
+            bearing = (double) fix.getBearing();
+        final Double targetBearing = bearing;
+        final long timestamp = fix.getElapsedRealtimeNanos();
+        if (timestamp == displayedFixTime && hasDisplayedPosition) {
+            if (positionAnimation == null || !positionAnimation.isRunning()) renderTrackedPosition(fix);
+            return;
+        }
+        stopPositionAnimation(false);
+        displayedFixTime = timestamp;
+        double distance = hasDisplayedPosition
+                ? VoiceGuidanceManager.distance(displayedLat, displayedLon, lat, lon)
+                : Double.POSITIVE_INFINITY;
+        if (!hasDisplayedPosition || distance > 100.0
+                || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            displayedLat = lat;
+            displayedLon = lon;
+            displayedBearing = targetBearing;
+            hasDisplayedPosition = true;
+            renderTrackedPosition(fix);
+            return;
+        }
+        final double fromLat = displayedLat, fromLon = displayedLon;
+        final Double fromBearing = displayedBearing;
+        positionAnimation = android.animation.ValueAnimator.ofFloat(0f, 1f);
+        positionAnimation.setDuration(850L);
+        positionAnimation.setInterpolator(new android.view.animation.LinearInterpolator());
+        positionAnimation.addUpdateListener(animation -> {
+            double t = (Float) animation.getAnimatedValue();
+            displayedLat = fromLat + (lat - fromLat) * t;
+            double lonDelta = (lon - fromLon + 540.0) % 360.0 - 180.0;
+            displayedLon = (fromLon + lonDelta * t + 540.0) % 360.0 - 180.0;
+            if (fromBearing == null || targetBearing == null) displayedBearing = targetBearing;
+            else {
+                double delta = (targetBearing - fromBearing + 540.0) % 360.0 - 180.0;
+                displayedBearing = (fromBearing + delta * t + 360.0) % 360.0;
+            }
+            renderTrackedPosition(fix);
         });
+        positionAnimation.start();
+    }
+
+    private void renderTrackedPosition(Location fix) {
+        if (stage != HUD || !resumed || !mapSceneReady || hereMap == null
+                || !hasDisplayedPosition) return;
+        try {
+            GeoCoordinates coordinates = new GeoCoordinates(displayedLat, displayedLon);
+            com.here.sdk.core.Location position = new com.here.sdk.core.Location(coordinates);
+            position.time = new java.util.Date(fix.getTime());
+            position.bearingInDegrees = displayedBearing;
+            if (positionIndicator == null) {
+                positionIndicator = new LocationIndicator();
+                positionIndicator.setLocationIndicatorStyle(LocationIndicator.IndicatorStyle.NAVIGATION);
+                positionIndicator.updateLocation(position);
+                positionIndicator.enable(hereMap);
+            } else {
+                positionIndicator.updateLocation(position);
+            }
+            positionIndicator.setActive(true);
+            if (isRouteOverview() && fix.getSpeed() == 0f) return;
+            if (overviewUntil != 0) endRouteOverview();
+            hereMap.getCamera().lookAt(coordinates, new GeoOrientationUpdate(displayedBearing, 0.0),
+                    new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 650));
+        } catch (RuntimeException e) {
+            android.util.Log.w("VisionHUD", "Position rendering failed", e);
+        }
+    }
+
+    private boolean isRouteOverview() {
+        return stage == HUD && overviewUntil != 0;
+    }
+
+    private void startRouteOverview(MapView map, Route result) {
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = SystemClock.elapsedRealtime() + 3000L;
+        updateHudChrome();
+        updateModeButton();
+        // Wait until the expanded map has been laid out before fitting the route.
+        mapPanel.post(() -> {
+            if (!isRouteOverview() || hereMap != map || route != result) return;
+            if (latestFix == null || latestFix.getSpeed() != 0f) {
+                endRouteOverview();
+                followPosition();
+                return;
+            }
+            try {
+                map.getCamera().lookAt(result.getBoundingBox(), new GeoOrientationUpdate(null, null));
+            } catch (RuntimeException e) {
+                endRouteOverview();
+                followPosition();
+            }
+        });
+        handler.postDelayed(finishOverview, 3000L);
+    }
+
+    private void endRouteOverview() {
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = 0;
+        if (stage == HUD) {
+            updateHudChrome();
+            updateModeButton();
+        }
+    }
+
+    private void updateRouteSummary() {
+        if (route == null) {
+            routeSummary.setText("");
+        } else {
+            long minutes = Math.max(1L, (route.getDuration().getSeconds() + 59L) / 60L);
+            String duration = minutes >= 60
+                    ? (minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
+            routeSummary.setText(String.format(java.util.Locale.GERMANY,
+                    "Route: %s  ·  %.1f km", duration, route.getLengthInMeters() / 1000.0));
+        }
+        updateHudChrome();
+    }
+
+    private void updateNavigationBar() {
+        boolean moving = false;
+        if (resumed && stage == HUD && latestFix != null && latestFix.hasSpeed()) {
+            long age = (SystemClock.elapsedRealtimeNanos()
+                    - latestFix.getElapsedRealtimeNanos()) / 1000000L;
+            float speed = latestFix.getSpeed();
+            moving = age >= 0 && age < FIX_TIMEOUT_MS && Float.isFinite(speed) && speed > 0f;
+        }
+        setNavigationBarHidden(moving);
+    }
+
+    private void setNavigationBarHidden(boolean hidden) {
+        if (navigationBarHidden == hidden) return;
+        androidx.core.view.WindowInsetsControllerCompat controller =
+                ViewCompat.getWindowInsetsController(getWindow().getDecorView());
+        if (controller == null) return;
+        controller.setSystemBarsBehavior(
+                androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (hidden) {
+            controller.hide(WindowInsetsCompat.Type.navigationBars());
+        } else {
+            controller.show(WindowInsetsCompat.Type.navigationBars());
+        }
+        navigationBarHidden = hidden;
+    }
+
+    private void updateHudChrome() {
+        updateNavigationBar();
+        boolean inHud = stage == HUD;
+        if (isRouteOverview()) {
+            brandHeader.setVisibility(View.GONE);
+            routeSummary.setVisibility(View.GONE);
+            headerDivider.setVisibility(View.GONE);
+            speedPanel.setVisibility(View.GONE);
+            mapPanel.setVisibility(View.VISIBLE);
+            hud.setPadding(0, 0, 0, 0);
+            return;
+        }
+        if (inHud) {
+            mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
+            speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
+        }
+        boolean stopped = latestFix != null && latestFix.getSpeed() == 0f;
+        boolean summaryVisible = inHud && mode != SPEED && route != null
+                && latestFix != null && latestFix.getSpeed() * 3.6f <= 1f;
+        brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
+        routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
+        routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
+        brandHeader.setScaleX(inHud && mirrored ? -1f : 1f);
+        headerDivider.setVisibility(!inHud || stopped || summaryVisible ? View.VISIBLE : View.GONE);
+        if (!inHud) return;
+        int pad = dp(stopped ? 12 : 4);
+        hud.setPadding(pad, pad, pad, pad);
+        boolean combined = mode == MAP_SPEED;
+        int max = combined ? (stopped ? 42 : 52) : (stopped ? 100 : 120);
+        speedValue.setAutoSizeTextTypeUniformWithConfiguration(
+                combined ? 20 : 42, max, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+    }
+
+    private void destroyMap() {
+        stopPositionAnimation(true);
+        routeLine = null;
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = 0;
+        if (positionIndicator != null) {
+            positionIndicator.disable();
+            positionIndicator = null;
+        }
+        mapSceneReady = false;
+        if (hereMap == null) return;
+        if (destinationMarker != null) {
+            hereMap.getMapScene().removeMapMarker(destinationMarker);
+            destinationMarker = null;
+        }
+        if (resumed) hereMap.onPause();
+        FrameLayout container = findViewById(R.id.map_container);
+        hereMap.onDestroy();
+        container.removeView(hereMap);
+        hereMap = null;
     }
 
     private boolean showsSpeed() { return mode == SPEED || mode == MAP_SPEED; }
+
+    private boolean splitSpeedPanel() {
+        return mode == SPEED && standaloneSpeedLimit;
+    }
+
+    private void configureSpeedPanelLayout() {
+        LinearLayout panel = (LinearLayout) speedPanel;
+        boolean split = splitSpeedPanel();
+        panel.setOrientation(split ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        // Keep the intended left/right order independent of the device language.
+        panel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        // The entire parent is mirrored in HUD mode, including the column order,
+        // so the reflection restores the intended limit-left, speed-right layout.
+        int desiredLimitIndex = split ? 0 : 1;
+        if (panel.indexOfChild(speedLimitPanel) != desiredLimitIndex) {
+            panel.removeView(speedLimitPanel);
+            panel.addView(speedLimitPanel, desiredLimitIndex);
+        }
+        speedLimitPanel.setLayoutParams(split
+                ? new LinearLayout.LayoutParams(0, -1, 2f)
+                : new LinearLayout.LayoutParams(-1, -2));
+        speedReadout.setLayoutParams(split
+                ? new LinearLayout.LayoutParams(0, -1, 3f)
+                : new LinearLayout.LayoutParams(-1, -2));
+        speedLimitDivider.setVisibility(split ? View.GONE : View.VISIBLE);
+        speedLimitLabel.setTextSize(split ? 13 : 10);
+        if (split) {
+            speedLimitValue.setAutoSizeTextTypeUniformWithConfiguration(
+                    18, 72, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+        } else {
+            speedLimitValue.setAutoSizeTextTypeUniformWithConfiguration(
+                    12, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
+        resizeSpeedLimitSign();
+        speedLimitPanel.post(this::resizeSpeedLimitSign);
+    }
+
+    private void resizeSpeedLimitSign() {
+        int size = dp(52);
+        if (splitSpeedPanel() && speedLimitPanel.getWidth() > 0
+                && speedLimitPanel.getHeight() > 0) {
+            size = Math.max(1, Math.min(
+                    (int) (speedLimitPanel.getWidth() * 0.80f),
+                    (int) (speedLimitPanel.getHeight() * 0.65f)));
+        }
+        android.view.ViewGroup.LayoutParams params = speedLimitValue.getLayoutParams();
+        if (params.width != size || params.height != size) {
+            params.width = size;
+            params.height = size;
+            speedLimitValue.setLayoutParams(params);
+        }
+    }
 
     private void renderHud() {
         welcome.setVisibility(View.GONE);
@@ -531,10 +1115,20 @@ public class MainActivity extends AppCompatActivity {
         speedPanel.setScaleX(mirrored ? -1f : 1f);
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         ((LinearLayout) hud).setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        for (View panel : new View[]{mapPanel, speedPanel}) {
-            panel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
-                    landscape ? -1 : 0, 1f));
-        }
+        boolean combined = mode == MAP_SPEED;
+        mapPanel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
+                landscape ? -1 : 0, combined ? (landscape ? 4f : 2.5f) : 1f));
+        speedPanel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
+                landscape ? -1 : 0, 1f));
+        speedValue.setAutoSizeTextTypeUniformWithConfiguration(
+                combined ? 20 : 42, combined ? 42 : 100, 2,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        speedValue.setMaxLines(1);
+        configureSpeedPanelLayout();
+        speedLimitPanel.setVisibility(combined || (mode == SPEED && standaloneSpeedLimit)
+                ? View.VISIBLE : View.GONE);
+        speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");
+        renderSpeedLimit(null);
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
         speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
         renderMapPreview();
@@ -585,15 +1179,107 @@ public class MainActivity extends AppCompatActivity {
 
     private void showUnavailable(String message) {
         handler.removeCallbacks(expireFix);
+        if (voiceGuidance != null) voiceGuidance.suspend();
         lastZeroFix = -1;
         zeroSamples = 0;
         updateModeButton();
         speedValue.setText("—");
         speedStatus.setText(message);
+        renderCachedSpeedLimit();
+        setLimitPulse(false);
+        stopPositionAnimation(true);
+        offRouteSamples = 0;
+        latestFix = null;
+        if (overviewUntil != 0) endRouteOverview();
+        if (positionIndicator != null) positionIndicator.setActive(false);
+        updateHudChrome();
+    }
+
+    private void updateSpeedLimit(Location location) {
+        if (mode == SPEED && standaloneSpeedLimit) {
+            // Explore supplies limits along calculated routes only. Do not infer a
+            // road limit from the raw GPS fix or an unrelated route.
+            renderCachedSpeedLimit();
+            setLimitPulse(false);
+            return;
+        }
+        if (mode != MAP_SPEED) return;
+        Integer limit = offRoute || (routePending && route != null)
+                ? null : speedLimitProvider.findLimit(location);
+        if (limit == null) {
+            renderCachedSpeedLimit();
+            setLimitPulse(false);
+            return;
+        }
+        lastKnownLimit = limit;
+        speedLimitLabel.setText("Kartenlimit (Test)");
+        speedLimitValue.setAlpha(1f);
+        renderSpeedLimit(limit);
+        // Only a freshly matched limit may trigger the prototype warning.
+        setLimitPulse(limit > 0 && location.getSpeed() * 3.6f > limit);
+    }
+
+    private void renderCachedSpeedLimit() {
+        if (mode == MAP_SPEED && lastKnownLimit != null) {
+            renderSpeedLimit(lastKnownLimit);
+            speedLimitLabel.setText("Letzter Wert · nicht aktuell");
+            speedLimitValue.setAlpha(0.55f);
+            speedLimitValue.setContentDescription("Letztes Kartenlimit, nicht aktuell: "
+                    + lastKnownLimit + " Kilometer pro Stunde");
+        } else {
+            speedLimitValue.setAlpha(1f);
+            renderSpeedLimit(null);
+            speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");
+        }
+    }
+
+    private void setLimitPulse(boolean enabled) {
+        if (enabled && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            if (limitPulse != null) return;
+            limitPulse = android.animation.ObjectAnimator.ofPropertyValuesHolder(speedLimitValue,
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.08f),
+                    android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.08f));
+            limitPulse.setDuration(1000L);
+            limitPulse.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            limitPulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            limitPulse.start();
+        } else {
+            if (limitPulse != null) {
+                limitPulse.cancel();
+                limitPulse = null;
+            }
+            speedLimitValue.setScaleX(1f);
+            speedLimitValue.setScaleY(1f);
+        }
+    }
+
+    private void renderSpeedLimit(Integer limit) {
+        if (limit == null || (limit <= 0 && limit != RouteSpeedLimitProvider.UNLIMITED)) {
+            speedLimitValue.setBackground(null);
+            speedLimitValue.setTextColor(0xffB0BEC5);
+            speedLimitValue.setText("—");
+            speedLimitValue.setContentDescription("Kartenlimit unbekannt");
+        } else if (limit == RouteSpeedLimitProvider.UNLIMITED) {
+            speedLimitValue.setBackgroundResource(R.drawable.speed_limit_unlimited);
+            speedLimitValue.setText("");
+            speedLimitValue.setContentDescription("Kein allgemeines Tempolimit laut Kartendaten (Test)");
+        } else {
+            speedLimitValue.setBackgroundResource(R.drawable.speed_limit_sign);
+            speedLimitValue.setTextColor(Color.BLACK);
+            speedLimitValue.setText(String.valueOf(limit));
+            speedLimitValue.setContentDescription("Kartenlimit " + limit + " Kilometer pro Stunde (Test)");
+        }
     }
 
     private void stopLocation() {
+        stopPositionAnimation(true);
+        if (voiceGuidance != null) voiceGuidance.suspend();
         handler.removeCallbacks(expireFix);
+        handler.removeCallbacks(finishOverview);
+        overviewUntil = 0;
+        latestFix = null;
+        setNavigationBarHidden(false);
+        setLimitPulse(false);
         if (listening && locationManager != null) locationManager.removeUpdates(listener);
         listening = false;
         lastZeroFix = -1;
@@ -610,6 +1296,24 @@ public class MainActivity extends AppCompatActivity {
         if (stage != HUD) return;
         if (hasFineLocation()) startLocation();
         else showUnavailable("Standortfreigabe fehlt");
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        updateNavigationBar();
+        if (hereMap != null) hereMap.onResume();
+    }
+
+    @Override protected void onPause() {
+        stopPositionAnimation(true);
+        if (voiceGuidance != null) voiceGuidance.suspend();
+        if (overviewUntil != 0) endRouteOverview();
+        if (hereMap != null) hereMap.onPause();
+        setLimitPulse(false);
+        resumed = false;
+        setNavigationBarHidden(false);
+        super.onPause();
     }
 
     @Override protected void onStart() {
@@ -632,9 +1336,10 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putInt("stage", stage);
         out.putInt("mode", mode);
+        out.putBoolean("standaloneSpeedLimit", standaloneSpeedLimit);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
-        out.putBoolean("searchInProgress", searchInProgress);
+        out.putString("destinationName", destinationName);
         if (destination != null) {
             out.putDouble("destinationLat", destination.latitude);
             out.putDouble("destinationLng", destination.longitude);
@@ -644,7 +1349,13 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onDestroy() {
         if (dialog != null) dialog.dismiss();
+        searchGeneration++;
+        routeGeneration++;
         stopLocation();
+        destroyMap();
+        if (voiceGuidance != null) voiceGuidance.close();
+        searchEngine = null;
+        if (routingEngine != null) routingEngine.dispose();
         super.onDestroy();
     }
 }

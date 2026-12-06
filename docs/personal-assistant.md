@@ -1,17 +1,13 @@
-# VisionHUD Personal Assistant — development prototype
-- The default provider is Mistral Small (cloud); OpenAI remains available.
-- Before enabling a provider, the responsible adult must confirm lawful eligibility, parental consent, the provider's data terms, and billing. Mistral Studio/API is restricted to business customers in the EEA and its free mode does not include inference API usage. Never misrepresent eligibility or use a shared third-party credential.
-- Until privacy review is complete, use only fictional or public, non-personal test destinations. Do not send private addresses, names of minors or other personal data.
-- The authorized operator configures AI_PROVIDER (mistral or openai) and the corresponding server-side credential MISTRAL_API_KEY or OPENAI_API_KEY. Optional MISTRAL_MODEL and OPENAI_MODEL override the default models. Never commit secrets, paste them in chat, or embed them in the APK.
-- Install a debug build on an emulator or USB-connected test phone. Start the private backend with Python 3: `python tools/assistant_backend.py`. Use `adb reverse tcp:8765 tcp:8765`.
-- Android speech recognition may use its own remote service. Recognized text is sent to the configured cloud provider; only the extracted query goes to HERE. No raw audio sent to the LLM by this app. No application-level transcript logging.
-- Open the destination dialog, read the disclosure, grant microphone permission and speak. Review HERE results manually. No automatic route starts.
-- Run the backend unit tests: `python -m unittest discover -s tools -p "test_assistant_backend.py"`. Tests mock provider calls and do not require API keys.
-- Test stationary or in an emulator. This is not a validated driver assistance system.
-- Release builds intentionally cannot use the loopback backend. Production requires authenticated HTTPS infrastructure, privacy review, age-appropriate safeguards, rate limits and cost controls.
-- First milestone: face, blinking, partial transcript, cleaned destination, cancel/clarify, German TTS. Wake word and HUD assistant not implemented yet.
+# VisionHUD Personal Assistant — provider-independent prototype
 
-## Connection troubleshooting
-- Wireless debugging also requires an ADB reverse mapping to the selected device. Use `adb devices`, then `adb reverse tcp:8765 tcp:8765` (or specify the device with `adb -s SERIAL reverse tcp:8765 tcp:8765`). Verify with `adb reverse --list`. Reapply after disconnecting.
-- Check the local backend with `Invoke-RestMethod http://127.0.0.1:8765/health` from PowerShell. This checks only the local server, not provider authorization.
-- The backend logs request arrival and sanitized provider HTTP status, never transcripts, credentials or provider error bodies. The assistant speaks user-friendly error messages with Android TTS when available.
+The Android assistant uses an injected AiProvider. Its current default is LocalTestProvider, an offline deterministic test double, not an LLM. No Python proxy, ADB reverse, API key or cloud AI is required for this default. Android speech recognition and HERE may still use network services.
+
+AiProvider.Request contains a transcript and a bounded in-memory dialogue history. AiProvider.Reply exposes validated, allowlisted actions: SEARCH_DESTINATION, CLARIFY, CANCEL. No arbitrary commands are executed. Future providers require a compatible adapter, eligibility and privacy review, secure credential handling, and tests. No external provider is enabled by this change.
+
+Open the destination dialog, consent to speech recognition, and speak. Search results require manual selection. If search fails, the assistant resumes listening after TTS. Manual search, cancellation, lifecycle changes and selecting a result end the session. Three consecutive speech timeouts pause the session. Actual routing happens later in HUD; recovery from that phase is not yet integrated.
+
+The face remains a custom Canvas illustration. It blinks at randomized intervals and reacts to a tap in the destination dialog with a short heart animation. No touch effect is added to the driving HUD.
+
+Run unit tests with gradlew testDebugUnitTest after configuring the existing Android SDK and HERE SDK. Test on a stationary device or emulator. Not a validated driver assistance system.
+
+The historical Python prototype is retained for reference but is no longer invoked by the Android assistant. No production provider, wake word, telephone or map-control actions are implemented in this milestone.

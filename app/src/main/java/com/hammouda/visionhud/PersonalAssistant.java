@@ -2,93 +2,62 @@ package com.hammouda.visionhud;
 
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.widget.TextView;
-import org.json.JSONObject;
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 
 final class PersonalAssistant {
     private final Context context;
+    private final AiProvider provider;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private SpeechRecognizer recognizer;
-    private android.speech.tts.TextToSpeech tts;
-    private boolean speechReady;
-    private int generation;
-    private boolean busy, closed;
-    PersonalAssistant(Context context) {
-        this.context = context;
-        tts = new android.speech.tts.TextToSpeech(context.getApplicationContext(), status -> main.post(() -> {
-            if (closed || tts == null || status != android.speech.tts.TextToSpeech.SUCCESS) return;
-            int language = tts.setLanguage(java.util.Locale.GERMANY);
-            speechReady = language >= android.speech.tts.TextToSpeech.LANG_AVAILABLE;
+    private TextToSpeech tts;
+    private boolean speechReady, busy, closed;
+    private int generation, capture, silenceCount, utterance;
+    private AssistantFaceView face;
+    private TextView status;
+    private Consumer<String> result;
+    private Runnable speechFallback;
+
+    PersonalAssistant(Context context) { this(context, new LocalTestProvider()); }
+    PersonalAssistant(Context context, AiProvider provider) {
+        this.context = context; this.provider = provider;
+        tts = new TextToSpeech(context.getApplicationContext(), code -> main.post(() -> {
+            if (!closed && tts != null && code == TextToSpeech.SUCCESS)
+                speechReady = tts.setLanguage(Locale.GERMANY) >= TextToSpeech.LANG_AVAILABLE;
         }));
-    }
-    private void speak(String text, AssistantFaceView face) {
-        if (!speechReady || tts == null || closed) return;
-        int session = generation;
-        String id = "assistant-" + session;
-        tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
-            @Override public void onStart(String utterance) {
-                main.post(() -> { if (generation == session && !closed) face.setState("speaking"); });
-            }
-            @Override public void onDone(String utterance) { finish(); }
-            @Override public void onError(String utterance) { finish(); }
-            private void finish() {
-                main.post(() -> { if (generation == session && !closed) face.setState("idle"); });
-            }
-        });
-        tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, id);
-    }
-    private void report(String message, AssistantFaceView face, TextView status) {
-        cancel();
-        face.setState("idle");
-        status.setText(message);
-        speak(message, face);
-    }
-
-    private static final class BackendException extends java.io.IOException {
-        BackendException(String message) { super(message); }
-    }
-
-    private static String errorMessage(String code) {
-        switch (code) {
-            case "provider_auth": return "Der KI-Zugang konnte nicht authentifiziert werden.";
-            case "provider_access": return "Der KI-Anbieter hat den Zugriff verweigert.";
-            case "provider_billing": return "Der KI-Anbieter meldet ein Zahlungsproblem.";
-            case "provider_limit": return "Das Anfragelimit der KI wurde erreicht.";
-            case "provider_model": return "Das ausgewählte KI-Modell ist nicht verfügbar.";
-            case "provider_request": return "Der KI-Anbieter hat die Anfrage abgelehnt.";
-            case "provider_network": return "Der KI-Server kann den KI-Anbieter nicht erreichen.";
-            case "provider_response": return "Die KI hat keine gültige Antwort geliefert.";
-            default: return "Der KI-Server hat einen Fehler gemeldet.";
-        }
     }
 
     boolean isBusy() { return busy; }
-    void cancel() {
-        generation++;
-        busy = false;
-        if (tts != null) tts.stop();
+    private boolean valid(int session) { return !closed && busy && generation == session; }
+
+    private void stopCapture() {
+        capture++;
         if (recognizer != null) {
-            recognizer.cancel();
-            recognizer.destroy();
-            recognizer = null;
+            recognizer.cancel(); recognizer.destroy(); recognizer = null;
         }
+    }
+    void cancel() {
+        generation++; busy = false; stopCapture();
+        if (speechFallback != null) main.removeCallbacks(speechFallback);
+        speechFallback = null;
+        if (tts != null) tts.stop();
+        if (face != null) face.setState("idle");
+        history.clear();
+        face = null; status = null; result = null;
     }
     void close() {
         closed = true; cancel(); worker.shutdownNow();
@@ -98,71 +67,123 @@ final class PersonalAssistant {
     void listen(AssistantFaceView face, TextView status, Consumer<String> result) {
         cancel();
         if (closed) return;
-        int session = generation;
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            report("Spracherkennung nicht verfügbar.", face, status);
-            return;
+        this.face = face; this.status = status; this.result = result;
+        busy = true; silenceCount = 0;
+        startCapture(generation);
+    }
+
+    private void remember(String role, String text) {
+        history.add(new AiProvider.Turn(role, text));
+        while (history.size() > 12) history.remove(0);
+    }
+
+    /** Called only after the actual search callback; keeps the same session alive. */
+    void continueAfterSearch(String message) {
+        if (!busy || closed) return;
+        remember("tool", message);
+        speakThenListen(generation, message);
+    }
+
+    private void endWith(String message) {
+        TextView old = status;
+        cancel();
+        if (old != null) old.setText(message);
+    }
+
+    private void speakThenListen(int session, String message) {
+        if (!valid(session)) return;
+        stopCapture();
+        status.setText(message);
+        face.setState("speaking");
+        if (speechFallback != null) main.removeCallbacks(speechFallback);
+        final int token = ++utterance;
+        final String id = "assistant-" + session + "-" + token;
+        Runnable next = () -> {
+            if (!valid(session) || utterance != token) return;
+            utterance++;
+            if (speechFallback != null) main.removeCallbacks(speechFallback);
+            speechFallback = null;
+            if (tts != null) tts.stop();
+            startCapture(session);
+        };
+        if (!speechReady || tts == null) {
+            speechFallback = next; main.postDelayed(next, 800); return;
         }
-        busy = true;
-        face.setState("listening");
-        status.setText("Ich höre zu …");
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String value) {}
+            @Override public void onDone(String value) { if (id.equals(value)) main.post(next); }
+            @Override public void onError(String value) { if (id.equals(value)) main.post(next); }
+        });
+        speechFallback = next;
+        main.postDelayed(next, 20000);
+        if (tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
+            main.post(next);
+    }
+
+    private void startCapture(int session) {
+        if (!valid(session)) return;
+        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+            endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein."); return;
+        }
+        stopCapture();
+        final int token = capture;
+        face.setState("listening"); status.setText("Ich höre zu …");
         try {
             recognizer = SpeechRecognizer.createSpeechRecognizer(context);
             recognizer.setRecognitionListener(new RecognitionListener() {
-                private boolean valid() { return !closed && generation == session && busy; }
+                private boolean current() { return valid(session) && token == capture; }
                 @Override public void onReadyForSpeech(Bundle p) {}
                 @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {
-                    if (valid()) { face.setState("thinking"); status.setText("Ich werte deine Aussage aus …"); }
+                    if (current()) { face.setState("thinking"); status.setText("Ich werte deine Aussage aus …"); }
                 }
                 @Override public void onError(int error) {
-                    if (!valid()) return;
-                    report("Ich habe dich nicht verstanden. Bitte versuche es erneut.", face, status);
+                    if (!current()) return;
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        if (++silenceCount >= 3) {
+                            endWith("Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
+                        }
+                        speakThenListen(session, "Ich habe dich nicht verstanden. Bitte wiederhole dein Ziel.");
+                    } else {
+                        endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein.");
+                    }
                 }
                 @Override public void onPartialResults(Bundle b) {
-                    if (!valid()) return;
-                    String heard = first(b);
-                    if (!heard.isEmpty()) status.setText(heard);
+                    if (current() && !first(b).isEmpty()) status.setText(first(b));
                 }
                 @Override public void onResults(Bundle b) {
-                    if (!valid()) return;
+                    if (!current()) return;
                     String heard = first(b);
-                    if (heard.isEmpty()) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
-                    if (heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
+                    if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
+                    stopCapture(); silenceCount = 0;
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
+                    AiProvider.Request request = new AiProvider.Request(heard, history);
+                    remember("user", heard);
                     worker.submit(() -> {
                         try {
-                            JSONObject response = extract(heard);
+                            AiProvider.Reply reply = provider.respond(request);
                             main.post(() -> {
-                                if (!valid()) return;
-                                cancel(); face.setState("idle");
-                                String kind = response.optString("status");
-                                String query = response.optString("query").trim();
-                                if ("destination".equals(kind) && !query.isEmpty() && query.length() <= 250) {
-                                    status.setText("Verstanden: " + query);
-                                    result.accept(query);
-                                    speak("Verstanden. " + query, face);
-                                } else if ("clarify".equals(kind)) {
-                                    status.setText("Welches Ziel meinst du? Bitte nenne es eindeutig.");
-                                    speak("Welches Ziel meinst du?", face);
-                                } else {
-                                    status.setText("Kein Ziel erkannt. Keine Suche gestartet.");
-                                    speak("Ich habe kein Ziel erkannt.", face);
+                                if (!valid(session)) return;
+                                remember("assistant", reply.message);
+                                switch (reply.action) {
+                                    case SEARCH_DESTINATION:
+                                        status.setText("Suche: " + reply.query);
+                                        result.accept(reply.query);
+                                        break;
+                                    case CLARIFY:
+                                        speakThenListen(session, reply.message);
+                                        break;
+                                    case CANCEL:
+                                        endWith(reply.message);
+                                        break;
                                 }
                             });
                         } catch (Exception e) {
                             main.post(() -> {
-                                if (!valid()) return;
-                                String message = e instanceof BackendException ? e.getMessage()
-                                        : e instanceof java.net.SocketTimeoutException
-                                        ? "Der KI-Server antwortet nicht rechtzeitig."
-                                        : e instanceof org.json.JSONException
-                                        ? "Der KI-Server hat keine gültige Antwort geliefert."
-                                        : "Ich kann den KI-Server nicht erreichen.";
-                                android.util.Log.w("VisionHUD", "Assistant request failed: " + e.getClass().getSimpleName());
-                                report(message + " Bitte versuche es erneut oder gib dein Ziel ein.", face, status);
+                                if (valid(session)) speakThenListen(session,
+                                        "Die Verarbeitung ist fehlgeschlagen. Nenne dein Ziel erneut oder gib es ein.");
                             });
                         }
                     });
@@ -176,53 +197,12 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
-            report("Das Mikrofon konnte nicht gestartet werden.", face, status);
+            endWith("Das Mikrofon konnte nicht gestartet werden. Bitte gib dein Ziel ein.");
         }
     }
+
     private static String first(Bundle b) {
         ArrayList<String> values = b == null ? null : b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
         return values == null || values.isEmpty() || values.get(0) == null ? "" : values.get(0).trim();
-    }
-    private JSONObject extract(String transcript) throws Exception {
-        ApplicationInfo info = context.getApplicationInfo();
-        if ((info.flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0)
-            throw new IllegalStateException("Private development backend only");
-        URL url = new URL("http://127.0.0.1:8765/extract");
-        HttpURLConnection c = (HttpURLConnection) url.openConnection();
-        c.setRequestMethod("POST");
-        c.setInstanceFollowRedirects(false);
-        c.setConnectTimeout(5000);
-        c.setReadTimeout(30000);
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type","application/json; charset=utf-8");
-        try {
-            byte[] data = new JSONObject().put("transcript", transcript).toString().getBytes(StandardCharsets.UTF_8);
-            try (java.io.OutputStream out = c.getOutputStream()) { out.write(data); }
-            int httpStatus = c.getResponseCode();
-            if (httpStatus != 200) {
-                try (InputStream in = c.getErrorStream()) {
-                    if (in == null) throw new BackendException("Der KI-Server hat einen Fehler gemeldet.");
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[1024];
-                    int n;
-                    while ((n = in.read(buffer)) != -1) {
-                        if (bytes.size() + n > 8192) break;
-                        bytes.write(buffer, 0, n);
-                    }
-                    JSONObject error = new JSONObject(bytes.toString("UTF-8"));
-                    throw new BackendException(errorMessage(error.optString("error")));
-                }
-            }
-            try (InputStream in = c.getInputStream(); ByteArrayOutputStream bytes = new ByteArrayOutputStream()) {
-                byte[] buffer = new byte[1024]; int n;
-                while ((n = in.read(buffer)) != -1) {
-                    if (bytes.size()+n > 8192) throw new java.io.IOException("Response too large");
-                    bytes.write(buffer,0,n);
-                }
-                JSONObject result = new JSONObject(bytes.toString("UTF-8"));
-                if (!result.has("status") || !result.has("query")) throw new java.io.IOException("Invalid response");
-                return result;
-            }
-        } finally { c.disconnect(); }
     }
 }

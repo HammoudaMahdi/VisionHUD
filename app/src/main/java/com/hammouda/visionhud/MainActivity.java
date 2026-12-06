@@ -521,6 +521,7 @@ public class MainActivity extends AppCompatActivity {
         content.addView(cancelRow);
         addAction(cancelRow, "Abbrechen", false, () -> {
             pendingMicrophoneRequest = null;
+            searchGeneration++;
             assistant.cancel();
             face.setVisibility(View.GONE);
             voiceStatus.setVisibility(View.GONE);
@@ -550,7 +551,7 @@ public class MainActivity extends AppCompatActivity {
             if (assistant.isBusy()) return;
             new AlertDialog.Builder(this)
                     .setTitle("Spracheingabe")
-                    .setMessage("Die Android-Spracherkennung verarbeitet deine Sprache. Der erkannte Text wird zur Zielauswertung an den konfigurierten KI-Server und dessen KI-Anbieter (Mistral oder OpenAI) übermittelt. Nur das Ziel wird an HERE zur Suche gesendet. Keine automatische Zielfestlegung.")
+                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Die Zielauswertung erfolgt mit einem lokalen Test-Provider (noch kein Sprachmodell). Nur das Suchziel wird an HERE gesendet. Keine automatische Zielfestlegung.")
                     .setNegativeButton("Abbrechen", null)
                     .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
@@ -561,7 +562,7 @@ public class MainActivity extends AppCompatActivity {
                             if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
                             input.setText(query);
                             input.setSelection(input.length());
-                            search.run();
+                            searchDestinations(query, results, assistant::continueAfterSearch);
                         });
                     })).show();
         });
@@ -607,14 +608,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void searchDestinations(String query, LinearLayout results) {
+        searchDestinations(query, results, null);
+    }
+
+    private void searchDestinations(String query, LinearLayout results, java.util.function.Consumer<String> feedback) {
         results.removeAllViews();
         int request = ++searchGeneration;
         if (query.length() < 3) {
             results.addView(label("Bitte mindestens drei Zeichen eingeben.", 14, 0xffc7d2df, "sans-serif"));
+            if (feedback != null) feedback.accept("Bitte nenne ein genaueres Ziel.");
             return;
         }
         if (!initializeHere()) {
             results.addView(label("HERE SDK oder Zugangsdaten fehlen.", 14, 0xffc7d2df, "sans-serif"));
+            if (feedback != null) feedback.accept("Die Kartensuche ist nicht verfügbar. Du kannst abbrechen oder ein anderes Ziel versuchen.");
             return;
         }
         results.addView(label("Suche läuft …", 14, 0xffc7d2df, "sans-serif"));
@@ -628,10 +635,13 @@ public class MainActivity extends AppCompatActivity {
             if (error != null || places == null || places.isEmpty()) {
                 results.addView(label(error == null ? "Keine Treffer." : "Suche fehlgeschlagen: " + error.name(),
                         14, 0xffc7d2df, "sans-serif"));
+                if (feedback != null) feedback.accept(error == null ? "Ich habe keinen Treffer gefunden. Welches andere Ziel meinst du?" : "Die Suche ist fehlgeschlagen. Möchtest du es erneut versuchen?");
                 return;
             }
+            int validPlaces = 0;
             for (Place place : places) {
                 if (place.getGeoCoordinates() == null) continue;
+                validPlaces++;
                 TextView item = label(place.getTitle() + "\n" + place.getAddress().addressText,
                         16, Color.WHITE, "sans-serif");
                 item.setPadding(dp(12), dp(12), dp(12), dp(12));
@@ -655,6 +665,7 @@ public class MainActivity extends AppCompatActivity {
                     renderStage();
                 });
             }
+            if (feedback != null) feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel." : "Wähle einen Treffer aus oder nenne ein anderes Ziel.");
         });
     }
 

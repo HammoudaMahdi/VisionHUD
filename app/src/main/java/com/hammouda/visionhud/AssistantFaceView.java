@@ -26,10 +26,17 @@ final class AssistantFaceView extends View {
             new int[]{0xfffffffa,0xfff0f3eb,0xffd5e0dc},null,Shader.TileMode.CLAMP);
     private String state = "idle";
     private long started = SystemClock.uptimeMillis();
+    private long nextBlink = started + 1800, blinkStarted = -1, touchStarted = -1;
+    private final java.util.Random random = new java.util.Random();
+    private final Path heart = new Path();
 
     AssistantFaceView(Context context) {
         super(context);
         setContentDescription("VisionHUD Personal Assistant");
+        // Destination dialog only; no touch effect in the driving HUD.
+        setOnClickListener(v -> { touchStarted = SystemClock.uptimeMillis(); invalidate(); });
+        heart.moveTo(0, 10); heart.cubicTo(-32,-12,-12,-29,0,-13);
+        heart.cubicTo(12,-29,32,-12,0,10); heart.close();
         sphere.addCircle(0,0,87,Path.Direction.CW);
         // Asymmetric, tilted eye contours from the supplied visual reference.
         left.moveTo(-73,-39);
@@ -76,16 +83,19 @@ final class AssistantFaceView extends View {
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         c.drawColor(Color.BLACK);
-        float unit = Math.min(getWidth()/220f,getHeight()/194f);
+        long now = SystemClock.uptimeMillis();
+        boolean playful = touchStarted >= 0 && now - touchStarted < 1500;
+        float phase = playful ? (now - touchStarted)/1500f : 0f;
+        float unit = Math.min(getWidth()/220f,getHeight()/(playful ? 248f : 194f));
         if (unit <= 0) return;
         c.save();
         c.translate(getWidth()/2f,getHeight()/2f);
         c.scale(unit,unit);
-        long now = SystemClock.uptimeMillis();
-        double t = (now-started)%4600L;
-        float blink = t > 4250 && t < 4450
-                ? (float)Math.max(.08,Math.abs(t-4350)/100) : 1f;
-        float gaze = "thinking".equals(state) ? (float)(Math.sin(now/550.0)*2.5) : 0f;
+        if (now >= nextBlink) { blinkStarted = now; nextBlink = now + 1500 + random.nextInt(2001); }
+        long elapsed = now - blinkStarted;
+        float blink = blinkStarted >= 0 && elapsed < 180 ? (float)Math.max(.08,Math.abs(elapsed-90)/90.0) : 1f;
+        if (playful) { blink = .12f; c.translate((float)Math.sin(phase*Math.PI*4)*6, 14); }
+        float gaze = (float)(Math.sin(now/900.0)*2.2);
         c.save();
         c.clipPath(sphere);
         fill(c,base);
@@ -107,6 +117,11 @@ final class AssistantFaceView extends View {
         c.drawCircle(0,0,86,p);
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
+        if (playful) {
+            c.save(); c.translate(0,-103-phase*9); c.scale(.75f,.75f);
+            p.setColor(0xffff527f); p.setAlpha((int)(255*Math.min(1,(1-phase)*4)));
+            c.drawPath(heart,p); p.setAlpha(255); c.restore();
+        }
         c.restore();
         if (isShown()) postInvalidateDelayed(33);
     }

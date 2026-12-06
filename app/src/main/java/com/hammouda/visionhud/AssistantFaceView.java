@@ -28,7 +28,8 @@ final class AssistantFaceView extends View {
         double blink = now % 4400L;
         float openness = blink < 180 ? (float) Math.max(.08, Math.abs(blink-90)/90) : 1f;
         float shift = state.equals("thinking") ? (float)(Math.sin(now/400.0)*5) : 0f;
-        float pulse = state.equals("listening") ? (float)(.92+.08*Math.sin(now/220.0)) : 1f;
+        float pulse = state.equals("listening") || state.equals("speaking")
+                ? (float)(.92+.08*Math.sin(now/220.0)) : 1f;
         for (int direction : new int[]{-1,1}) {
             float x = direction * 38 + shift;
             float halfHeight = 24 * openness * pulse;

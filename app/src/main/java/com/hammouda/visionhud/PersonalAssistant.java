@@ -26,20 +26,49 @@ final class PersonalAssistant {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private SpeechRecognizer recognizer;
+    private android.speech.tts.TextToSpeech tts;
+    private boolean speechReady;
     private int generation;
     private boolean busy, closed;
-    PersonalAssistant(Context context) { this.context = context; }
+    PersonalAssistant(Context context) {
+        this.context = context;
+        tts = new android.speech.tts.TextToSpeech(context.getApplicationContext(), status -> main.post(() -> {
+            if (closed || tts == null || status != android.speech.tts.TextToSpeech.SUCCESS) return;
+            int language = tts.setLanguage(java.util.Locale.GERMANY);
+            speechReady = language >= android.speech.tts.TextToSpeech.LANG_AVAILABLE;
+        }));
+    }
+    private void speak(String text, AssistantFaceView face) {
+        if (!speechReady || tts == null || closed) return;
+        int session = generation;
+        String id = "assistant-" + session;
+        tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+            @Override public void onStart(String utterance) {
+                main.post(() -> { if (generation == session && !closed) face.setState("speaking"); });
+            }
+            @Override public void onDone(String utterance) { finish(); }
+            @Override public void onError(String utterance) { finish(); }
+            private void finish() {
+                main.post(() -> { if (generation == session && !closed) face.setState("idle"); });
+            }
+        });
+        tts.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, id);
+    }
     boolean isBusy() { return busy; }
     void cancel() {
         generation++;
         busy = false;
+        if (tts != null) tts.stop();
         if (recognizer != null) {
             recognizer.cancel();
             recognizer.destroy();
             recognizer = null;
         }
     }
-    void close() { closed = true; cancel(); worker.shutdownNow(); }
+    void close() {
+        closed = true; cancel(); worker.shutdownNow();
+        if (tts != null) { tts.shutdown(); tts = null; }
+    }
 
     void listen(AssistantFaceView face, TextView status, Consumer<String> result) {
         cancel();
@@ -91,8 +120,10 @@ final class PersonalAssistant {
                                 if ("destination".equals(kind) && !query.isEmpty() && query.length() <= 250) {
                                     status.setText("Verstanden: " + query);
                                     result.accept(query);
+                                    speak("Verstanden. " + query, face);
                                 } else if ("clarify".equals(kind)) {
                                     status.setText("Welches Ziel meinst du? Bitte nenne es eindeutig.");
+                                    speak("Welches Ziel meinst du?", face);
                                 } else {
                                     status.setText("Kein Ziel erkannt. Keine Suche gestartet.");
                                 }

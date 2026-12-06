@@ -1358,10 +1358,8 @@ public class MainActivity extends AppCompatActivity {
             Runnable action = pendingMicrophoneRequest;
             pendingMicrophoneRequest = null;
             if (action != null && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-                // Permission callbacks may arrive immediately before onResume.
-                getWindow().getDecorView().post(() -> {
-                    if (stage == SEARCH_DESTINATION && !isDestroyed()) action.run();
-                });
+                if (resumed && stage == SEARCH_DESTINATION) action.run();
+                else if (stage == SEARCH_DESTINATION) pendingMicrophoneRequest = action;
             } else Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1376,6 +1374,13 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (stage == SEARCH_DESTINATION && pendingMicrophoneRequest != null
+                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            Runnable action = pendingMicrophoneRequest;
+            pendingMicrophoneRequest = null;
+            action.run();
+        }
         updateNavigationBar();
         if (hereMap != null) hereMap.onResume();
     }

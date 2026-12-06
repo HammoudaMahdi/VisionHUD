@@ -6,4 +6,4 @@
 - Android speech recognition may use its own remote service. Only recognized text is sent to the backend; the backend asks OpenAI for a structured intent. No raw audio sent to OpenAI by this app. No application-level transcript logging.
 - Test stationary or in an emulator. This is not a validated driver assistance system.
 - Release builds intentionally cannot use the loopback backend. Production requires authenticated HTTPS infrastructure, privacy review, age-appropriate safeguards, rate limits and cost controls.
-- First milestone: face, blinking, partial transcript, cleaned destination, cancel/clarify. Wake word, HUD assistant and TTS replies are not implemented yet.
+- First milestone: face, blinking, partial transcript, cleaned destination, cancel/clarify. Android German TTS confirms an extracted destination or asks for clarification. Wake word and HUD assistant are not implemented yet.

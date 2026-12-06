@@ -81,6 +81,7 @@ public class MainActivity extends AppCompatActivity {
     private MapView hereMap;
     private boolean mapSceneReady;
     private LocationIndicator positionIndicator;
+    private MapMarker destinationMarker;
     private Location latestFix;
     private long overviewUntil;
     private android.animation.ObjectAnimator limitPulse;
@@ -596,6 +597,7 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 mapSceneReady = true;
+                showDestinationMarker(map);
                 container.setVisibility(View.VISIBLE);
                 if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
                 if (route != null) drawRoute(map, route);
@@ -638,6 +640,40 @@ public class MainActivity extends AppCompatActivity {
                     updateRouteSummary();
                     if (hereMap != null && mapSceneReady) drawRoute(hereMap, route);
                 });
+    }
+
+    private void showDestinationMarker(MapView map) {
+        if (destination == null || destinationMarker != null) return;
+        try {
+            // Fixed destination pin: the lower tip anchors to the selected coordinates.
+            int width = dp(34), height = dp(44);
+            android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(
+                    width, height, android.graphics.Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas canvas = new android.graphics.Canvas(bitmap);
+            canvas.scale(width / 34f, height / 44f);
+            android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            android.graphics.Path pin = new android.graphics.Path();
+            pin.moveTo(17f, 42f);
+            pin.cubicTo(13f, 35f, 2f, 25f, 2f, 17f);
+            pin.cubicTo(2f, -2f, 32f, -2f, 32f, 17f);
+            pin.cubicTo(32f, 25f, 21f, 35f, 17f, 42f);
+            pin.close();
+            paint.setColor(0xffE53935);
+            canvas.drawPath(pin, paint);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(1.6f);
+            paint.setColor(android.graphics.Color.WHITE);
+            canvas.drawPath(pin, paint);
+            paint.setStyle(android.graphics.Paint.Style.FILL);
+            canvas.drawCircle(17f, 16f, 5f, paint);
+            MapImage image = MapImageFactory.fromBitmap(bitmap);
+            MapMarker marker = new MapMarker(destination, image,
+                    new com.here.sdk.core.Anchor2D(0.5f, 42f / 44f));
+            map.getMapScene().addMapMarker(marker);
+            destinationMarker = marker;
+        } catch (RuntimeException e) {
+            android.util.Log.w("VisionHUD", "Destination marker unavailable", e);
+        }
     }
 
     private void drawRoute(MapView map, Route result) {
@@ -786,6 +822,10 @@ public class MainActivity extends AppCompatActivity {
         }
         mapSceneReady = false;
         if (hereMap == null) return;
+        if (destinationMarker != null) {
+            hereMap.getMapScene().removeMapMarker(destinationMarker);
+            destinationMarker = null;
+        }
         if (resumed) hereMap.onPause();
         FrameLayout container = findViewById(R.id.map_container);
         hereMap.onDestroy();

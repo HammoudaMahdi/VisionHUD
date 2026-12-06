@@ -551,7 +551,7 @@ public class MainActivity extends AppCompatActivity {
             if (assistant.isBusy()) return;
             new AlertDialog.Builder(this)
                     .setTitle("Spracheingabe")
-                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Die Zielauswertung erfolgt mit einem lokalen Test-Provider (noch kein Sprachmodell). Nur das Suchziel wird an HERE gesendet. Keine automatische Zielfestlegung.")
+                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Die Zielauswertung erfolgt lokal auf dem Gerät mit Gemma. Es wird kein KI-API-Key benötigt. Nur das Suchziel wird an HERE gesendet. Keine automatische Zielfestlegung.")
                     .setNegativeButton("Abbrechen", null)
                     .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;

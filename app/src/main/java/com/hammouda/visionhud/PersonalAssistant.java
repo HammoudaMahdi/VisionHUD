@@ -32,7 +32,7 @@ final class PersonalAssistant {
     private Consumer<String> result;
     private Runnable speechFallback;
 
-    PersonalAssistant(Context context) { this(context, new LocalTestProvider()); }
+    PersonalAssistant(Context context) { this(context, new GemmaLocalProvider(context)); }
     PersonalAssistant(Context context, AiProvider provider) {
         this.context = context; this.provider = provider;
         tts = new TextToSpeech(context.getApplicationContext(), code -> main.post(() -> {
@@ -180,10 +180,13 @@ final class PersonalAssistant {
                                         break;
                                 }
                             });
-                        } catch (Exception e) {
+                        } catch (Exception | LinkageError e) {
                             main.post(() -> {
-                                if (valid(session)) speakThenListen(session,
-                                        "Die Verarbeitung ist fehlgeschlagen. Nenne dein Ziel erneut oder gib es ein.");
+                                if (valid(session)) {
+                                    if (e instanceof java.io.FileNotFoundException)
+                                        endWith("Gemma-Modell fehlt. Bitte Modell installieren oder Ziel manuell eingeben.");
+                                    else endWith("Lokale KI nicht verfügbar. Bitte erneut versuchen oder Ziel manuell eingeben.");
+                                }
                             });
                         }
                     });

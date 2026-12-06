@@ -65,6 +65,8 @@ public class MainActivity extends AppCompatActivity {
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
+    private static final String VOICE_GUIDANCE = "voice_guidance";
+    private VoiceGuidanceManager voiceGuidance;
     private long lastZeroFix = -1;
     private int zeroSamples;
     private static final double DEMO_LATITUDE = 48.1374;
@@ -134,6 +136,7 @@ public class MainActivity extends AppCompatActivity {
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
             speedStatus.setText("GPS");
             updateSpeedLimit(location);
+            if (mode != SPEED && voiceGuidance != null) voiceGuidance.onLocation(location);
             updateHudChrome();
             if (mode != SPEED) {
                 requestRouteIfReady();
@@ -166,6 +169,8 @@ public class MainActivity extends AppCompatActivity {
             return insets;
         });
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        voiceGuidance = new VoiceGuidanceManager(this);
+        voiceGuidance.setEnabled(prefs.getBoolean(VOICE_GUIDANCE, true));
         welcome = findViewById(R.id.welcome);
         hud = findViewById(R.id.hud);
         mapPanel = findViewById(R.id.map_panel);
@@ -206,6 +211,7 @@ public class MainActivity extends AppCompatActivity {
     private void beginSession() {
         stopLocation();
         routeSummary.setText("");
+        if (voiceGuidance != null) voiceGuidance.clearRoute();
         destination = null;
         destinationName = "";
         route = null;
@@ -456,6 +462,15 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
         inputParams.topMargin = dp(14);
         content.addView(input, inputParams);
+        android.widget.CheckBox voice = new android.widget.CheckBox(this);
+        voice.setText("Sprachhinweise (Deutsch, experimentell)");
+        voice.setTextColor(Color.WHITE);
+        voice.setChecked(prefs.getBoolean(VOICE_GUIDANCE, true));
+        voice.setOnCheckedChangeListener((button, checked) -> {
+            prefs.edit().putBoolean(VOICE_GUIDANCE, checked).apply();
+            voiceGuidance.setEnabled(checked);
+        });
+        content.addView(voice, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         content.addView(actions);
@@ -626,8 +641,10 @@ public class MainActivity extends AppCompatActivity {
         routeAttempted = true;
         routePending = true;
         int generation = ++routeGeneration;
+        RoutingOptions options = new RoutingOptions();
+        options.textOptions.language = LanguageCode.DE_DE;
         routingEngine.calculateRoute(Arrays.asList(new Waypoint(origin), new Waypoint(destination)),
-                new RoutingOptions(), (error, routes) -> {
+                options, (error, routes) -> {
                     if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
                     routePending = false;
                     if (error != null || routes == null || routes.isEmpty()) {
@@ -637,6 +654,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                     route = routes.get(0);
                     speedLimitProvider.setRoute(route);
+                    if (voiceGuidance != null) voiceGuidance.setRoute(route);
                     updateRouteSummary();
                     if (hereMap != null && mapSceneReady) drawRoute(hereMap, route);
                 });
@@ -903,6 +921,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showUnavailable(String message) {
         handler.removeCallbacks(expireFix);
+        if (voiceGuidance != null) voiceGuidance.suspend();
         lastZeroFix = -1;
         zeroSamples = 0;
         updateModeButton();
@@ -963,6 +982,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopLocation() {
+        if (voiceGuidance != null) voiceGuidance.suspend();
         handler.removeCallbacks(expireFix);
         handler.removeCallbacks(finishOverview);
         overviewUntil = 0;
@@ -993,6 +1013,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        if (voiceGuidance != null) voiceGuidance.suspend();
         if (overviewUntil != 0) endRouteOverview();
         if (hereMap != null) hereMap.onPause();
         setLimitPulse(false);
@@ -1036,6 +1057,7 @@ public class MainActivity extends AppCompatActivity {
         routeGeneration++;
         stopLocation();
         destroyMap();
+        if (voiceGuidance != null) voiceGuidance.close();
         searchEngine = null;
         if (routingEngine != null) routingEngine.dispose();
         super.onDestroy();

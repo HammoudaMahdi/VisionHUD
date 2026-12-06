@@ -61,7 +61,8 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_LOCATION = 100;
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
-            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6;
+            ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6,
+            ASK_SPEED_LIMIT = 7;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
@@ -106,6 +107,8 @@ public class MainActivity extends AppCompatActivity {
     private View welcome, hud, mapPanel, speedPanel;
     private TextView speedValue, speedStatus, speedLimitValue;
     private View speedLimitPanel;
+    private TextView speedLimitLabel;
+    private boolean standaloneSpeedLimit;
     private final RouteSpeedLimitProvider speedLimitProvider = new RouteSpeedLimitProvider();
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -180,6 +183,7 @@ public class MainActivity extends AppCompatActivity {
         speedStatus = findViewById(R.id.speed_status);
         speedLimitValue = findViewById(R.id.speed_limit_value);
         speedLimitPanel = findViewById(R.id.speed_limit_panel);
+        speedLimitLabel = findViewById(R.id.speed_limit_label);
         brandHeader = findViewById(R.id.brand_header);
         headerDivider = findViewById(R.id.header_divider);
         routeSummary = findViewById(R.id.route_summary);
@@ -193,6 +197,7 @@ public class MainActivity extends AppCompatActivity {
         } else {
             stage = state.getInt("stage");
             mode = state.getInt("mode", SPEED);
+            standaloneSpeedLimit = state.getBoolean("standaloneSpeedLimit", false);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
             destinationName = state.getString("destinationName", "");
@@ -212,6 +217,7 @@ public class MainActivity extends AppCompatActivity {
     private void beginSession() {
         stopLocation();
         routeSummary.setText("");
+        standaloneSpeedLimit = false;
         if (voiceGuidance != null) voiceGuidance.clearRoute();
         destination = null;
         destinationName = "";
@@ -257,6 +263,10 @@ public class MainActivity extends AppCompatActivity {
             case ASK_SESSION_MIRROR:
                 ask("HUD-Modus", "Soll das HUD für diesen Start spiegelverkehrt angezeigt werden?",
                         () -> selectMirror(true), () -> selectMirror(false));
+                break;
+            case ASK_SPEED_LIMIT:
+                ask("Tempolimit", "Soll zusätzlich zur aktuellen Geschwindigkeit das Tempolimit angezeigt werden? Ohne Routendaten ist das Kartenlimit derzeit nicht verfügbar.",
+                        () -> selectStandaloneSpeedLimit(true), () -> selectStandaloneSpeedLimit(false));
                 break;
             case ASK_ORIENTATION:
                 ask("Querformat", "Möchtest du für das volle VisionHUD-Erlebnis das Querformat aktivieren?",
@@ -370,6 +380,12 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void selectStandaloneSpeedLimit(boolean enabled) {
+        standaloneSpeedLimit = enabled;
+        stage = ASK_ORIENTATION;
+        renderStage();
+    }
+
     private void selectOrientation(boolean landscape) {
         stage = HUD;
         setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -440,7 +456,8 @@ public class MainActivity extends AppCompatActivity {
                 tile.setFocusable(true);
                 tile.setOnClickListener(v -> {
                     mode = choice;
-                    stage = mode == SPEED ? ASK_ORIENTATION : SEARCH_DESTINATION;
+                    standaloneSpeedLimit = false;
+                    stage = mode == SPEED ? ASK_SPEED_LIMIT : SEARCH_DESTINATION;
                     renderStage();
                 });
             }
@@ -898,7 +915,9 @@ public class MainActivity extends AppCompatActivity {
                 combined ? 20 : 42, combined ? 42 : 100, 2,
                 android.util.TypedValue.COMPLEX_UNIT_SP);
         speedValue.setMaxLines(1);
-        speedLimitPanel.setVisibility(combined ? View.VISIBLE : View.GONE);
+        speedLimitPanel.setVisibility(combined || (mode == SPEED && standaloneSpeedLimit)
+                ? View.VISIBLE : View.GONE);
+        speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");
         renderSpeedLimit(null);
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
         speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
@@ -965,6 +984,13 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateSpeedLimit(Location location) {
+        if (mode == SPEED && standaloneSpeedLimit) {
+            // Explore supplies limits along calculated routes only. Do not infer a
+            // road limit from the raw GPS fix or an unrelated route.
+            renderSpeedLimit(null);
+            setLimitPulse(false);
+            return;
+        }
         if (mode != MAP_SPEED) return;
         Integer limit = speedLimitProvider.findLimit(location);
         renderSpeedLimit(limit);
@@ -1073,6 +1099,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putInt("stage", stage);
         out.putInt("mode", mode);
+        out.putBoolean("standaloneSpeedLimit", standaloneSpeedLimit);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
         out.putString("destinationName", destinationName);

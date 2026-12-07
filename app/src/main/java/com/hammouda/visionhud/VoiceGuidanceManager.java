@@ -147,6 +147,20 @@ final class VoiceGuidanceManager {
         return at;
     }
 
+    // Read-only route preview, independent of whether turn announcements are enabled.
+    double remainingFraction(Location fix) {
+        if (closed || segments.isEmpty() || fix == null || !fix.hasAccuracy()
+                || !Float.isFinite(fix.getAccuracy()) || fix.getAccuracy() <= 0
+                || fix.getAccuracy() > 15 || !fix.hasSpeed()) return Double.NaN;
+        long age = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1000000L;
+        if (age < 0 || age > MAX_FIX_AGE_MS) return Double.NaN;
+        double at = match(fix);
+        Segment last = segments.get(segments.size() - 1);
+        double total = last.start + last.length;
+        if (!Double.isFinite(at) || total <= 0) return Double.NaN;
+        return Math.max(0, Math.min(1, (total - at) / total));
+    }
+
     void onLocation(Location fix) {
         if (!enabled || !ready || closed || instructions.isEmpty() || next >= instructions.size()) return;
         long age=(SystemClock.elapsedRealtimeNanos()-fix.getElapsedRealtimeNanos())/1000000L;

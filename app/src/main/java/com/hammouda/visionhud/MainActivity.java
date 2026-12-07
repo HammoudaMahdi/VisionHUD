@@ -231,6 +231,9 @@ public class MainActivity extends AppCompatActivity {
         wakeAssistantPanel.setGravity(Gravity.CENTER);
         wakeAssistantPanel.setVisibility(View.GONE);
         wakeAssistantFace = new AssistantFaceView(this);
+        wakeAssistantFace.setOnClickListener(view -> {
+            if (canTestWake() && wakePanelVisible()) assistant.interruptSpeech();
+        });
         wakeAssistantPanel.addView(wakeAssistantFace, new LinearLayout.LayoutParams(dp(110), dp(95)));
         wakeAssistantStatus = label("", 13, 0xffc7d2df, "sans-serif");
         wakeAssistantStatus.setGravity(Gravity.CENTER);
@@ -739,7 +742,7 @@ public class MainActivity extends AppCompatActivity {
             }
         } else if (wakeOptIn) {
             if (!wakePanelVisible() && wakeRecognizer == null && wakeHandoff == null
-                    && wakeRetry == null) {
+                    && wakeRetry == null && wakePlayer == null) {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED) startWakeTest();
                 else if (!wakePermissionAsked) {
@@ -793,7 +796,7 @@ public class MainActivity extends AppCompatActivity {
             wakeRetry = null;
             startWakeTest();
         };
-        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? 1200L : 2500L);
+        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? 350L : 1800L);
     }
 
     // Foreground opt-in parked prototype using discrete local recognition sessions.
@@ -823,7 +826,9 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {}
-                @Override public void onPartialResults(Bundle b) {}
+                @Override public void onPartialResults(Bundle b) {
+                    if (wakeRecognizer == active && wakeWordMatches(b, true)) acceptWake(active);
+                }
                 @Override public void onEvent(int t, Bundle b) {}
                 @Override public void onError(int error) {
                     if (wakeRecognizer != active) return;
@@ -845,27 +850,13 @@ public class MainActivity extends AppCompatActivity {
                 }
                 @Override public void onResults(Bundle b) {
                     if (wakeRecognizer != active) return;
-                    java.util.ArrayList<String> values = b == null ? null :
-                            b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
-                    boolean matched = false;
-                    if (values != null && !values.isEmpty() && values.get(0) != null) {
-                        String normalized = values.get(0).toLowerCase(java.util.Locale.GERMAN)
-                                .replaceAll("[^\\p{L}\\p{N}]+", "");
-                        matched = normalized.equals("heybmw") || normalized.equals("heybeemwe")
-                                || normalized.equals("heybemwe");
+                    if (wakeWordMatches(b, false)) {
+                        acceptWake(active);
+                    } else {
+                        wakeTransientErrors = 0;
+                        stopWakeRecognition();
+                        scheduleWakeRetry();
                     }
-                    wakeTransientErrors = 0;
-                    stopWakeRecognition();
-                    if (!canTestWake()) return;
-                    android.util.Log.i("VisionHUD", "Wake result matched=" + matched);
-                    if (matched) {
-                        // Allow the previous recognizer to release its microphone before handoff.
-                        wakeHandoff = () -> {
-                            wakeHandoff = null;
-                            if (canTestWake()) showWakeAssistantTest();
-                        };
-                        handler.postDelayed(wakeHandoff, 300);
-                    } else scheduleWakeRetry();
                 }
             });
             android.content.Intent intent = new android.content.Intent(
@@ -874,7 +865,8 @@ public class MainActivity extends AppCompatActivity {
                     android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             wakeTestTimeout = () -> {
                 if (wakeRecognizer == active) {
                     stopWakeRecognition();
@@ -891,12 +883,40 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean wakeWordMatches(Bundle bundle, boolean partial) {
+        java.util.ArrayList<String> values = bundle == null ? null :
+                bundle.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+        if (values == null) return false;
+        int count = Math.min(values.size(), partial ? 1 : 3);
+        for (int i = 0; i < count; i++) {
+            if (values.get(i) == null) continue;
+            String normalized = values.get(i).toLowerCase(java.util.Locale.GERMAN)
+                    .replaceAll("[^\\p{L}\\p{N}]+", "");
+            if (normalized.equals("heybmw") || normalized.equals("heibeemwe")
+                    || normalized.equals("heybeemwe") || normalized.equals("heybemwe"))
+                return true;
+        }
+        return false;
+    }
+
+    private void acceptWake(android.speech.SpeechRecognizer active) {
+        if (wakeRecognizer != active || !canTestWake()) return;
+        wakeTransientErrors = 0;
+        stopWakeRecognition();
+        android.util.Log.i("VisionHUD", "Wake result matched=true");
+        wakeHandoff = () -> {
+            wakeHandoff = null;
+            if (canTestWake()) showWakeAssistantTest();
+        };
+        handler.postDelayed(wakeHandoff, 300);
+    }
+
     private void showWakeAssistantTest() {
         if (!canTestWake() || wakePanelVisible()) return;
         wakeAssistantPanel.setScaleX(mirrored ? -1f : 1f);
         wakeAssistantPanel.setVisibility(View.VISIBLE);
         wakeAssistantStatus.setText("");
-        playWakeSoundThenListen();
+        playAssistantSound(this::startWakeDialogue);
     }
 
     private void releaseWakePlayer() {
@@ -909,29 +929,30 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void playWakeSoundThenListen() {
-        if (!canTestWake() || !wakePanelVisible()) return;
+    private void playAssistantSound(Runnable next) {
+        if (!canTestWake()) return;
+        releaseWakePlayer();
         int sound = getResources().getIdentifier("assistant_wake", "raw", getPackageName());
         if (sound == 0) {
             android.util.Log.w("VisionHUD", "Missing assistant_wake raw resource");
-            startWakeDialogue();
+            next.run();
             return;
         }
         try {
             wakePlayer = android.media.MediaPlayer.create(this, sound);
             if (wakePlayer == null) {
-                startWakeDialogue();
+                next.run();
                 return;
             }
             wakePlayer.setOnCompletionListener(player -> {
                 if (wakePlayer != player) return;
                 releaseWakePlayer();
-                startWakeDialogue();
+                next.run();
             });
             wakePlayer.setOnErrorListener((player, what, extra) -> {
                 if (wakePlayer == player) {
                     releaseWakePlayer();
-                    startWakeDialogue();
+                    next.run();
                 }
                 return true;
             });
@@ -939,7 +960,7 @@ public class MainActivity extends AppCompatActivity {
         } catch (RuntimeException e) {
             releaseWakePlayer();
             android.util.Log.e("VisionHUD", "Wake sound failed", e);
-            startWakeDialogue();
+            next.run();
         }
     }
 
@@ -956,7 +977,7 @@ public class MainActivity extends AppCompatActivity {
             assistant.continueAfterSearch("Ich habe " + query + " als Ziel verstanden. Im Standtest wird keine Route geändert.");
         }, true, () -> {
             hideWakePanel();
-            scheduleWakeRetry();
+            playAssistantSound(this::scheduleWakeRetry);
         }, this::handleParkedAssistantSetting);
     }
 
@@ -966,8 +987,22 @@ public class MainActivity extends AppCompatActivity {
         if (!canTestWake() || !wakePanelVisible()) return null;
         String command = transcript.toLowerCase(java.util.Locale.GERMAN)
                 .replaceAll("[.!?]+$", "").trim();
-        boolean zoomOut = command.matches("(bitte )?(zoom(e)?( (bitte|weiter|etwas))? (raus|heraus)|zoom out|karte verkleinern|verkleinere die karte|aus der karte herauszoomen|kannst du (bitte )?(aus der karte )?herauszoomen)( bitte)?");
-        boolean zoomIn = command.matches("(bitte )?(zoom(e)?( (bitte|weiter|etwas))? (rein|hinein)|zoom in|karte vergrößern|vergrößere die karte|in die karte hineinzoomen|kannst du (bitte )?(in die karte )?hineinzoomen)( bitte)?");
+        command = command.replaceAll("\\s+", " ");
+        String intent = command.replaceAll("^(kannst du |könntest du |würdest du |bitte )+", "")
+                .replaceAll("(^| )bitte( |$)", " ").trim();
+        boolean zoomOut = intent.matches("(zoom|zoome|zumm|sum|zum|sume|zoomen)( (weiter|etwas|mehr))? (raus|heraus|out|aut|haut|aus)")
+                || intent.matches("(karte|die karte) (verkleinern|herauszoomen)")
+                || intent.matches("verkleinere (die )?karte|aus der karte herauszoomen|herauszoomen|rauszoomen|weiter raus|mehr karte anzeigen|größeren kartenausschnitt anzeigen");
+        boolean zoomIn = intent.matches("(zoom|zoome|zumm|sum|zum|sume|zoomen)( (weiter|etwas|mehr))? (rein|hinein|in|inn)")
+                || intent.matches("(karte|die karte) (vergrößern|hineinzoomen)")
+                || intent.matches("vergrößere (die )?karte|in die karte hineinzoomen|hineinzoomen|reinzoomen|näher ran");
+        if (intent.matches("(?s).*(wann (kommen wir|komme ich|sind wir) (an|da|am ziel)|ankunftszeit|wann erreichen wir.*ziel|wann sind wir dort).*"))
+            return parkedRouteInfo(false, true, false);
+        if (intent.matches("(?s).*(wie (viele|viel) (kilometer|km)|reststrecke|wie weit).*(noch|ziel|fahrt|ankunft).*")
+                || intent.matches("(?s).*(noch wie (weit|viele kilometer)|reststrecke).*"))
+            return parkedRouteInfo(true, false, false);
+        if (intent.matches("(?s).*(wie lange.*(noch|fahrt|bis|dauert)|restfahrzeit|verbleibende fahrzeit).*"))
+            return parkedRouteInfo(false, false, true);
         if (zoomOut || zoomIn) {
             if (mode == SPEED || hereMap == null || !mapSceneReady || latestFix == null)
                 return "Die Karte ist gerade nicht verfügbar.";
@@ -976,7 +1011,7 @@ public class MainActivity extends AppCompatActivity {
                     previous * (zoomOut ? 1.6 : 1.0 / 1.6)));
             if (previous == cameraDistanceMeters) return "Die Zoomgrenze ist erreicht.";
             followPosition();
-            return zoomOut ? "Ich habe die Karte herausgezoomt." : "Ich habe die Karte herangezoomt.";
+            return zoomOut ? "Ich zeige einen größeren Kartenausschnitt." : "Ich zeige die Karte näher an." ;
         }
         boolean enable = command.equals("aktiviere sprachhinweise")
                 || command.equals("schalte sprachhinweise ein");
@@ -987,6 +1022,24 @@ public class MainActivity extends AppCompatActivity {
         voiceGuidance.setEnabled(enable);
         return enable ? "Die Navigationssprachhinweise sind jetzt eingeschaltet."
                 : "Die Navigationssprachhinweise sind jetzt ausgeschaltet.";
+    }
+
+    private String parkedRouteInfo(boolean distance, boolean arrival, boolean duration) {
+        if (!canTestWake() || route == null || destination == null || routePending || offRoute
+                || latestFix == null || voiceGuidance == null)
+            return "Momentan sind keine verlässlichen Routendaten verfügbar.";
+        double fraction = voiceGuidance.remainingFraction(latestFix);
+        if (!Double.isFinite(fraction))
+            return "Die Reststrecke lässt sich mit dem aktuellen GPS-Signal nicht sicher schätzen.";
+        double km = route.getLengthInMeters() * fraction / 1000.0;
+        long minutes = Math.max(0L, Math.round(route.getDuration().getSeconds() * fraction / 60.0));
+        if (distance) return String.format(java.util.Locale.GERMANY, "Es sind ungefähr %.1f Kilometer bis zum Ziel.", km);
+        if (arrival) {
+            String time = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
+                    .format(new java.util.Date(System.currentTimeMillis() + minutes * 60000L));
+            return "Die grob geschätzte Ankunftszeit ist " + time + " Uhr. Die tatsächliche Ankunft kann abweichen.";
+        }
+        return "Die geschätzte Restfahrzeit beträgt ungefähr " + minutes + " Minuten.";
     }
 
     private void renderMapPreview() {

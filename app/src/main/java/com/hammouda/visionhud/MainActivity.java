@@ -823,7 +823,7 @@ public class MainActivity extends AppCompatActivity {
     private void showWakeAssistantTest() {
         if (!canTestWake()) return;
         LinearLayout content = newDialogContent("VISIONHUD PERSONAL ASSISTANT",
-                "Hey BMW", "Standtest · keine Änderung der aktiven Route");
+                "Hey BMW", "Standtest · KI-Antworten können Fehler enthalten · keine Live-Informationen");
         AssistantFaceView face = new AssistantFaceView(this);
         content.addView(face, new LinearLayout.LayoutParams(-1, dp(115)));
         TextView status = label("Ich höre zu …", 14, 0xffc7d2df, "sans-serif");
@@ -846,7 +846,7 @@ public class MainActivity extends AppCompatActivity {
             }
             assistant.cancel();
             status.setText("Gemma hat als Ziel erkannt: " + query + " (nur Test)");
-        });
+        }, true);
     }
 
     private void renderMapPreview() {

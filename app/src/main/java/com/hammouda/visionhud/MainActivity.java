@@ -71,6 +71,11 @@ public class MainActivity extends AppCompatActivity {
     private PersonalAssistant assistant;
     private Runnable pendingMicrophoneRequest;
     private static final int REQUEST_MICROPHONE = 101;
+    private static final int REQUEST_WAKE_TEST = 102;
+    private android.widget.Button wakeTestButton;
+    private android.speech.SpeechRecognizer wakeRecognizer;
+    private AlertDialog wakeTestDialog;
+    private Runnable wakeTestTimeout;
     private long lastZeroFix = -1;
     private int zeroSamples;
     private static final double DEMO_LATITUDE = 48.1374;
@@ -214,6 +219,34 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
         });
+        wakeTestButton = new android.widget.Button(this);
+        wakeTestButton.setText("Hey BMW testen (Stand)");
+        wakeTestButton.setAllCaps(false);
+        wakeTestButton.setVisibility(View.GONE);
+        wakeTestButton.setOnClickListener(v -> {
+            if (wakeRecognizer != null || wakeTestDialog != null) {
+                stopWakeTest();
+                return;
+            }
+            if (!canTestWake()) return;
+            new AlertDialog.Builder(this)
+                    .setTitle("Wake-Word-Test")
+                    .setMessage("Nur im sicher geparkten Fahrzeug oder am Testplatz. "
+                            + "Das Mikrofon lauscht einmalig bis zu 12 Sekunden lokal auf Hey BMW. "
+                            + "Nach der Aktivierung nutzt die Spracheingabe möglicherweise einen Android-Onlinedienst. "
+                            + "Es wird keine Route geändert.")
+                    .setNegativeButton("Abbrechen", null)
+                    .setPositiveButton("Test starten", (d, w) -> {
+                        if (!canTestWake()) return;
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                                == PackageManager.PERMISSION_GRANTED) startWakeTest();
+                        else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
+                    }).show();
+        });
+        LinearLayout root = findViewById(R.id.main);
+        LinearLayout.LayoutParams wakeParams = new LinearLayout.LayoutParams(-2, -2);
+        wakeParams.gravity = Gravity.CENTER_HORIZONTAL;
+        root.addView(wakeTestButton, root.indexOfChild(findViewById(R.id.change_mode)), wakeParams);
         applyBrightness();
         if (state == null) {
             beginSession();
@@ -261,6 +294,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void renderStage() {
+        stopWakeTest();
+        if (wakeTestButton != null) wakeTestButton.setVisibility(View.GONE);
         pendingMicrophoneRequest = null;
         if (assistant != null) assistant.cancel();
         if (dialog != null) {
@@ -686,6 +721,132 @@ public class MainActivity extends AppCompatActivity {
         boolean enabled = canChangeMode() && !isRouteOverview();
         button.setEnabled(enabled);
         button.setVisibility(enabled ? View.VISIBLE : View.GONE);
+        if (wakeTestButton != null) {
+            boolean available = canTestWake();
+            wakeTestButton.setVisibility(available ? View.VISIBLE : View.GONE);
+            if (!available) stopWakeTest();
+        }
+    }
+
+    private boolean canTestWake() {
+        return resumed && canChangeMode() && !isRouteOverview() && !isFinishing();
+    }
+
+    private void stopWakeRecognition() {
+        if (wakeTestTimeout != null) handler.removeCallbacks(wakeTestTimeout);
+        wakeTestTimeout = null;
+        android.speech.SpeechRecognizer old = wakeRecognizer;
+        wakeRecognizer = null;
+        if (old != null) {
+            old.cancel();
+            old.destroy();
+        }
+        if (wakeTestButton != null) wakeTestButton.setText("Hey BMW testen (Stand)");
+    }
+
+    private void stopWakeTest() {
+        stopWakeRecognition();
+        AlertDialog old = wakeTestDialog;
+        wakeTestDialog = null;
+        if (old != null) {
+            if (assistant != null) assistant.cancel();
+            old.dismiss();
+        }
+    }
+
+    // One bounded, explicitly enabled, on-device speech session for a parked test.
+    // Not an always-on keyword engine and not a driving feature.
+    @SuppressWarnings("MissingPermission")
+    private void startWakeTest() {
+        if (!canTestWake() || wakeRecognizer != null || wakeTestDialog != null
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                   != PackageManager.PERMISSION_GRANTED) return;
+        if (android.os.Build.VERSION.SDK_INT < 31
+                || !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            Toast.makeText(this, "Lokale Wake-Word-Spracherkennung nicht verfügbar", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            final android.speech.SpeechRecognizer active =
+                    android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
+            wakeRecognizer = active;
+            active.setRecognitionListener(new android.speech.RecognitionListener() {
+                @Override public void onReadyForSpeech(Bundle p) {}
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float v) {}
+                @Override public void onBufferReceived(byte[] b) {}
+                @Override public void onEndOfSpeech() {}
+                @Override public void onPartialResults(Bundle b) {}
+                @Override public void onEvent(int t, Bundle b) {}
+                @Override public void onError(int error) {
+                    if (wakeRecognizer != active) return;
+                    stopWakeRecognition();
+                    if (canTestWake()) Toast.makeText(MainActivity.this,
+                            "Wake-Word-Test beendet (" + error + ")", Toast.LENGTH_SHORT).show();
+                }
+                @Override public void onResults(Bundle b) {
+                    if (wakeRecognizer != active) return;
+                    java.util.ArrayList<String> values = b == null ? null :
+                            b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                    boolean matched = false;
+                    if (values != null && !values.isEmpty() && values.get(0) != null) {
+                        String normalized = values.get(0).toLowerCase(java.util.Locale.GERMAN)
+                                .replaceAll("[^\\p{L}\\p{N}]+", "");
+                        matched = normalized.equals("heybmw") || normalized.equals("heybeemwe")
+                                || normalized.equals("heybemwe");
+                    }
+                    stopWakeRecognition();
+                    if (!canTestWake()) return;
+                    if (matched) showWakeAssistantTest();
+                    else Toast.makeText(MainActivity.this, "Hey BMW nicht erkannt", Toast.LENGTH_SHORT).show();
+                }
+            });
+            android.content.Intent intent = new android.content.Intent(
+                    android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            wakeTestButton.setText("Lausche auf Hey BMW · Stopp");
+            wakeTestTimeout = () -> {
+                if (wakeRecognizer == active) stopWakeRecognition();
+            };
+            handler.postDelayed(wakeTestTimeout, 12000);
+            active.startListening(intent);
+        } catch (RuntimeException e) {
+            stopWakeRecognition();
+            Toast.makeText(this, "Wake-Word-Test konnte nicht starten", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showWakeAssistantTest() {
+        if (!canTestWake()) return;
+        LinearLayout content = newDialogContent("VISIONHUD PERSONAL ASSISTANT",
+                "Hey BMW", "Standtest · keine Änderung der aktiven Route");
+        AssistantFaceView face = new AssistantFaceView(this);
+        content.addView(face, new LinearLayout.LayoutParams(-1, dp(115)));
+        TextView status = label("Ich höre zu …", 14, 0xffc7d2df, "sans-serif");
+        status.setGravity(Gravity.CENTER);
+        content.addView(status);
+        final AlertDialog test = new AlertDialog.Builder(this)
+                .setView(content).setNegativeButton("Beenden", null).create();
+        wakeTestDialog = test;
+        test.setOnDismissListener(d -> {
+            if (wakeTestDialog == test) {
+                wakeTestDialog = null;
+                assistant.cancel();
+            }
+        });
+        test.show();
+        assistant.listen(face, status, query -> {
+            if (wakeTestDialog != test || !canTestWake()) {
+                stopWakeTest();
+                return;
+            }
+            assistant.cancel();
+            status.setText("Gemma hat als Ziel erkannt: " + query + " (nur Test)");
+        });
     }
 
     private void renderMapPreview() {
@@ -1365,6 +1526,13 @@ public class MainActivity extends AppCompatActivity {
     @Override public void onRequestPermissionsResult(int code, String[] permissions,
                                                       int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
+        if (code == REQUEST_WAKE_TEST) {
+            if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                if (canTestWake()) startWakeTest();
+                else Toast.makeText(this, "Bitte den Standtest erneut starten", Toast.LENGTH_SHORT).show();
+            } else Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (code == REQUEST_MICROPHONE) {
             Runnable action = pendingMicrophoneRequest;
             pendingMicrophoneRequest = null;
@@ -1397,6 +1565,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        stopWakeTest();
         if (assistant != null) assistant.cancel();
         stopPositionAnimation(true);
         if (voiceGuidance != null) voiceGuidance.suspend();
@@ -1440,6 +1609,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        stopWakeTest();
         if (assistant != null) assistant.close();
         if (dialog != null) dialog.dismiss();
         searchGeneration++;

@@ -51,7 +51,9 @@ final class GemmaLocalProvider implements AiProvider {
         if (request.knowledgeAllowed) {
             text = new StringBuilder(
                     "Du bist VisionHUD, ein deutscher Wissens- und Navigationsassistent im Standtest. "
-                    + "Antworte nur mit einem JSON-Objekt. Bei einer eindeutig gewünschten Zielsuche: "
+                    + "Antworte nur mit einem JSON-Objekt. Begrüßungen und normale harmlose Gespräche sind erlaubt. "
+                    + "Beispiel für Hallo: {\"action\":\"ANSWER\",\"query\":\"\",\"answer\":\"Hallo! Wie kann ich dir helfen?\"}. "
+                    + "Bei einer eindeutig gewünschten Zielsuche: "
                     + "{\"action\":\"SEARCH_DESTINATION\",\"query\":\"BMW Welt\"}. "
                     + "Bei Abbruch: {\"action\":\"CANCEL\",\"query\":\"\"}. "
                     + "Beantworte harmlose allgemeine Wissensfragen über Technik, Wissenschaft, "
@@ -88,10 +90,13 @@ final class GemmaLocalProvider implements AiProvider {
             if (!(value instanceof JSONObject) || tokener.nextClean() != 0) return fallback;
             JSONObject json = (JSONObject) value;
             if ("ANSWER".equals(json.opt("action"))) {
-                if (json.length() != 3 || !(json.opt("query") instanceof String)
-                        || !json.getString("query").isEmpty() || !(json.opt("answer") instanceof String))
+                if (json.length() < 2 || json.length() > 3
+                        || (json.has("query") && (!(json.opt("query") instanceof String)
+                        || !json.getString("query").isEmpty())))
                     return fallback;
-                String answer = json.getString("answer").trim();
+                Object answerValue = json.has("answer") ? json.opt("answer") : json.opt("message");
+                if (!(answerValue instanceof String)) return fallback;
+                String answer = ((String) answerValue).trim();
                 if (answer.isEmpty() || answer.length() > 300 || answer.matches("(?s).*[\\p{Cntrl}].*"))
                     return fallback;
                 return new Reply(Action.ANSWER, "", answer);

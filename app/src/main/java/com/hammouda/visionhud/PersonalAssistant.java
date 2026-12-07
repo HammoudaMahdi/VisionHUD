@@ -23,7 +23,8 @@ final class PersonalAssistant {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
-    private SpeechRecognizer recognizer;
+    private SpeechRecognizer recognizer, interruptionRecognizer;
+    private Runnable interruptionRetry;
     private TextToSpeech tts;
     private boolean speechReady, busy, closed, knowledgeAllowed;
     private int generation, capture, silenceCount, utterance;
@@ -55,11 +56,14 @@ final class PersonalAssistant {
         }
     }
     void cancel() {
-        generation++; busy = false; stopCapture();
+        generation++; busy = false; stopCapture(); stopInterruptionCapture();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
         if (tts != null) tts.stop();
-        if (face != null) face.setState("idle");
+        if (face != null) {
+            face.setState("idle");
+            face.clearAcknowledgement();
+        }
         history.clear();
         face = null; status = null; result = null;
         localSetting = null; sessionEnded = null;
@@ -117,6 +121,7 @@ final class PersonalAssistant {
     private void speakThenListen(int session, String message) {
         if (!valid(session)) return;
         stopCapture();
+        stopInterruptionCapture();
         status.setText(message);
         face.setState("speaking");
         if (speechFallback != null) main.removeCallbacks(speechFallback);
@@ -127,14 +132,20 @@ final class PersonalAssistant {
             utterance++;
             if (speechFallback != null) main.removeCallbacks(speechFallback);
             speechFallback = null;
+            stopInterruptionCapture();
             if (tts != null) tts.stop();
-            startCapture(session);
+            main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 250);
         };
         if (!speechReady || tts == null) {
             speechFallback = next; main.postDelayed(next, 800); return;
         }
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-            @Override public void onStart(String value) {}
+            @Override public void onStart(String value) {
+                if (id.equals(value)) main.post(() -> {
+                    if (valid(session) && utterance == token && knowledgeAllowed)
+                        startInterruptionCapture(session, token, spokenText(message));
+                });
+            }
             @Override public void onDone(String value) { if (id.equals(value)) main.post(next); }
             @Override public void onError(String value) { if (id.equals(value)) main.post(next); }
         });
@@ -144,12 +155,101 @@ final class PersonalAssistant {
             main.post(next);
     }
 
-    // Parked-only fallback for interruption; no microphone/TTS overlap.
+    // Experimental parked-only barge-in. The second recognizer can only
+    // stop speech; its results are never sent to Gemma or used as app commands.
+    private void stopInterruptionCapture() {
+        if (interruptionRetry != null) main.removeCallbacks(interruptionRetry);
+        interruptionRetry = null;
+        SpeechRecognizer old = interruptionRecognizer;
+        interruptionRecognizer = null;
+        if (old != null) {
+            old.cancel();
+            old.destroy();
+        }
+    }
+
+    private boolean interruptionActive(int session, int token) {
+        return knowledgeAllowed && valid(session) && utterance == token
+                && speechFallback != null;
+    }
+
+    private static String speechWords(String text) {
+        return text.toLowerCase(Locale.GERMAN).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
+    }
+
+    static boolean isInterruption(String heard, String spoken) {
+        String words = speechWords(heard);
+        if (!words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
+            return false;
+        // Reject words that are also in the current TTS output.
+        return !(" " + speechWords(spoken) + " ").contains(" " + words + " ");
+    }
+
+    private void retryInterruption(int session, int token, String spoken) {
+        if (!interruptionActive(session, token) || interruptionRetry != null) return;
+        interruptionRetry = () -> {
+            interruptionRetry = null;
+            startInterruptionCapture(session, token, spoken);
+        };
+        main.postDelayed(interruptionRetry, 500);
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void startInterruptionCapture(int session, int token, String spoken) {
+        if (!interruptionActive(session, token) || interruptionRecognizer != null
+                || android.os.Build.VERSION.SDK_INT < 31
+                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return;
+        try {
+            SpeechRecognizer active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
+            interruptionRecognizer = active;
+            active.setRecognitionListener(new RecognitionListener() {
+                private boolean current() {
+                    return interruptionRecognizer == active && interruptionActive(session, token);
+                }
+                private boolean handle(Bundle b) {
+                    if (!current() || !isInterruption(first(b), spoken)) return false;
+                    android.util.Log.i("VisionHUD", "Assistant voice interruption");
+                    interruptSpeech();
+                    return true;
+                }
+                @Override public void onReadyForSpeech(Bundle p) {}
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float v) {}
+                @Override public void onBufferReceived(byte[] b) {}
+                @Override public void onEndOfSpeech() {}
+                @Override public void onPartialResults(Bundle b) { handle(b); }
+                @Override public void onResults(Bundle b) {
+                    if (!current() || handle(b)) return;
+                    stopInterruptionCapture();
+                    retryInterruption(session, token, spoken);
+                }
+                @Override public void onError(int error) {
+                    if (!current()) return;
+                    stopInterruptionCapture();
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        retryInterruption(session, token, spoken);
+                    else android.util.Log.w("VisionHUD", "Voice interruption unavailable, error=" + error);
+                }
+                @Override public void onEvent(int type, Bundle b) {}
+            });
+            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            active.startListening(intent);
+        } catch (RuntimeException error) {
+            stopInterruptionCapture();
+            android.util.Log.w("VisionHUD", "Voice interruption unavailable", error);
+        }
+    }
+
     void interruptSpeech() {
         if (!knowledgeAllowed || !busy || speechFallback == null) return;
         utterance++;
         main.removeCallbacks(speechFallback);
         speechFallback = null;
+        stopInterruptionCapture();
         if (tts != null) tts.stop();
         final int session = generation;
         main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 200);
@@ -257,6 +357,16 @@ final class PersonalAssistant {
                             remember("assistant", greeting);
                             hadAnswer = true;
                             speakThenListen(session, greeting);
+                            return;
+                        }
+                        if (normalized.matches("danke|danke schön|dankeschön|vielen dank|danke dir|super gemacht|gut gemacht|du bist super|ich hab dich lieb|ich habe dich lieb")) {
+                            silenceCount = 0;
+                            remember("user", heard);
+                            String acknowledgement = "Danke!";
+                            remember("assistant", acknowledgement);
+                            hadAnswer = true;
+                            face.playAcknowledgement();
+                            speakThenListen(session, acknowledgement);
                             return;
                         }
                         String confirmation = localSetting.apply(heard);

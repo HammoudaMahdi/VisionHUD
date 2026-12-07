@@ -25,7 +25,7 @@ final class PersonalAssistant {
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private SpeechRecognizer recognizer;
     private TextToSpeech tts;
-    private boolean speechReady, busy, closed;
+    private boolean speechReady, busy, closed, knowledgeAllowed;
     private int generation, capture, silenceCount, utterance;
     private AssistantFaceView face;
     private TextView status;
@@ -65,8 +65,13 @@ final class PersonalAssistant {
     }
 
     void listen(AssistantFaceView face, TextView status, Consumer<String> result) {
+        listen(face, status, result, false);
+    }
+
+    void listen(AssistantFaceView face, TextView status, Consumer<String> result, boolean knowledgeAllowed) {
         cancel();
         if (closed) return;
+        this.knowledgeAllowed = knowledgeAllowed;
         this.face = face; this.status = status; this.result = result;
         busy = true; silenceCount = 0;
         startCapture(generation);
@@ -145,7 +150,9 @@ final class PersonalAssistant {
                         if (++silenceCount >= 3) {
                             endWith("Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
                         }
-                        speakThenListen(session, "Ich habe dich nicht verstanden. Bitte wiederhole dein Ziel.");
+                        speakThenListen(session, knowledgeAllowed
+                                ? "Ich habe dich nicht verstanden. Bitte wiederhole deine Frage."
+                                : "Ich habe dich nicht verstanden. Bitte wiederhole dein Ziel.");
                     } else {
                         endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein.");
                     }
@@ -159,7 +166,7 @@ final class PersonalAssistant {
                     if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
                     stopCapture(); silenceCount = 0;
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
-                    AiProvider.Request request = new AiProvider.Request(heard, history);
+                    AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);
                     remember("user", heard);
                     worker.submit(() -> {
                         try {
@@ -171,6 +178,13 @@ final class PersonalAssistant {
                                     case SEARCH_DESTINATION:
                                         status.setText("Suche: " + reply.query);
                                         result.accept(reply.query);
+                                        break;
+                                    case ANSWER:
+                                        if (!knowledgeAllowed) {
+                                            endWith("Wissensmodus nicht aktiv.");
+                                            break;
+                                        }
+                                        speakThenListen(session, reply.message);
                                         break;
                                     case CLARIFY:
                                         speakThenListen(session, reply.message);

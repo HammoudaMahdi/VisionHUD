@@ -34,7 +34,7 @@ final class AssistantFaceView extends View {
         super(context);
         setContentDescription("VisionHUD Personal Assistant");
         // Destination dialog only; no touch effect in the driving HUD.
-        setOnClickListener(v -> { touchStarted = SystemClock.uptimeMillis(); invalidate(); });
+        setOnClickListener(v -> playAcknowledgement());
         heart.moveTo(0, 10); heart.cubicTo(-32,-12,-12,-29,0,-13);
         heart.cubicTo(12,-29,32,-12,0,10); heart.close();
         sphere.addCircle(0,0,87,Path.Direction.CW);
@@ -51,6 +51,16 @@ final class AssistantFaceView extends View {
         right.cubicTo(26,31,9,25,-2,20);
         right.cubicTo(-9,15,-5,2,6,-6);
         right.close();
+    }
+
+    void playAcknowledgement() {
+        touchStarted = SystemClock.uptimeMillis();
+        invalidate();
+    }
+
+    void clearAcknowledgement() {
+        touchStarted = -1;
+        invalidate();
     }
 
     void setState(String value) {
@@ -94,7 +104,12 @@ final class AssistantFaceView extends View {
         if (now >= nextBlink) { blinkStarted = now; nextBlink = now + 1500 + random.nextInt(2001); }
         long elapsed = now - blinkStarted;
         float blink = blinkStarted >= 0 && elapsed < 180 ? (float)Math.max(.08,Math.abs(elapsed-90)/90.0) : 1f;
-        if (playful) { blink = .12f; c.translate((float)Math.sin(phase*Math.PI*4)*6, 14); }
+        if (playful) {
+            blink = .12f;
+            c.translate((float)Math.sin(phase*Math.PI*4)*6, 14);
+        }
+        c.save();
+        if (playful) c.rotate((float)Math.sin(phase*Math.PI*2)*22f);
         float gaze = (float)(Math.sin(now/900.0)*2.2);
         c.save();
         c.clipPath(sphere);
@@ -117,6 +132,7 @@ final class AssistantFaceView extends View {
         c.drawCircle(0,0,86,p);
         p.setShader(null);
         p.setStyle(Paint.Style.FILL);
+        c.restore();
         if (playful) {
             c.save(); c.translate(0,-103-phase*9); c.scale(.75f,.75f);
             p.setColor(0xffff527f); p.setAlpha((int)(255*Math.min(1,(1-phase)*4)));

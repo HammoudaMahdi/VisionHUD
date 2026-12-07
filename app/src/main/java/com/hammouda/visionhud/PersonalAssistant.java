@@ -144,6 +144,17 @@ final class PersonalAssistant {
             main.post(next);
     }
 
+    // Parked-only fallback for interruption; no microphone/TTS overlap.
+    void interruptSpeech() {
+        if (!knowledgeAllowed || !busy || speechFallback == null) return;
+        utterance++;
+        main.removeCallbacks(speechFallback);
+        speechFallback = null;
+        if (tts != null) tts.stop();
+        final int session = generation;
+        main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 200);
+    }
+
     private void startCapture(int session) {
         if (!valid(session)) return;
         boolean localRecognition = knowledgeAllowed && android.os.Build.VERSION.SDK_INT >= 31

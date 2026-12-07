@@ -32,6 +32,7 @@ final class PersonalAssistant {
     private Consumer<String> result;
     private Runnable speechFallback;
     private int microphoneRetries;
+    private boolean hadAnswer, awaitingFollowup;
     private Runnable sessionEnded;
     private java.util.function.Function<String, String> localSetting;
 
@@ -85,6 +86,7 @@ final class PersonalAssistant {
         this.localSetting = localSetting;
         this.face = face; this.status = status; this.result = result;
         busy = true; silenceCount = 0; microphoneRetries = 0;
+        hadAnswer = false; awaitingFollowup = false;
         startCapture(generation);
     }
 
@@ -97,6 +99,7 @@ final class PersonalAssistant {
     void continueAfterSearch(String message) {
         if (!busy || closed) return;
         remember("tool", message);
+        hadAnswer = true;
         speakThenListen(generation, message);
     }
 
@@ -137,7 +140,7 @@ final class PersonalAssistant {
         });
         speechFallback = next;
         main.postDelayed(next, 20000);
-        if (tts.speak(message, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
+        if (tts.speak(spokenText(message), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
             main.post(next);
     }
 
@@ -184,6 +187,19 @@ final class PersonalAssistant {
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        if (knowledgeAllowed && error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT && hadAnswer) {
+                            if (awaitingFollowup) {
+                                endWith("Sprachsitzung beendet.");
+                            } else {
+                                awaitingFollowup = true;
+                                speakThenListen(session, "Gibt es noch etwas?");
+                            }
+                            return;
+                        }
+                        if (knowledgeAllowed && awaitingFollowup) {
+                            endWith("Sprachsitzung beendet.");
+                            return;
+                        }
                         if (++silenceCount >= (knowledgeAllowed ? 2 : 3)) {
                             endWith(knowledgeAllowed ? "Sprachsitzung beendet." :
                                     "Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
@@ -203,13 +219,15 @@ final class PersonalAssistant {
                     String heard = first(b);
                     if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
                     stopCapture();
+                    awaitingFollowup = false;
                     microphoneRetries = 0;
                     android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
                     if (localSetting != null) {
                         String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
                         if (normalized.equals("abbrechen") || normalized.equals("stopp")
-                                || normalized.equals("beenden") || normalized.equals("danke das war alles")) {
+                                || normalized.equals("beenden") || normalized.equals("danke das war alles")
+                                || normalized.matches("nein(,? danke)?|das war alles|nichts mehr")) {
                             endWith("Abgebrochen.");
                             return;
                         }
@@ -218,6 +236,7 @@ final class PersonalAssistant {
                             remember("user", heard);
                             String greeting = "Hallo! Wie kann ich dir helfen?";
                             remember("assistant", greeting);
+                            hadAnswer = true;
                             speakThenListen(session, greeting);
                             return;
                         }
@@ -226,6 +245,7 @@ final class PersonalAssistant {
                             silenceCount = 0;
                             remember("user", heard);
                             remember("assistant", confirmation);
+                            hadAnswer = true;
                             speakThenListen(session, confirmation);
                             return;
                         }
@@ -255,6 +275,7 @@ final class PersonalAssistant {
                                             endWith("Wissensmodus nicht aktiv.");
                                             break;
                                         }
+                                        hadAnswer = true;
                                         speakThenListen(session, reply.message);
                                         break;
                                     case CLARIFY:
@@ -290,6 +311,27 @@ final class PersonalAssistant {
             android.util.Log.e("VisionHUD", "Assistant microphone failed", e);
             endWith("Das Mikrofon konnte nicht gestartet werden. Bitte gib dein Ziel ein.");
         }
+    }
+
+    // Keep digits in the display; use natural German year pronunciation in TTS.
+    static String spokenText(String text) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
+                "(?<![\\p{L}\\d.,])(?:1[1-9]\\d{2})(?![\\p{L}\\d]|[.,]\\d)").matcher(text);
+        StringBuffer out = new StringBuffer();
+        while (m.find()) {
+            int value = Integer.parseInt(m.group());
+            // Four-digit values in this historical range are pronounced as hundreds.
+            // German TTS reads the remaining two digits as a separate number.
+            String[] small = {"", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
+                    "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn"};
+            String[] tens = {"", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig"};
+            int tail = value % 100;
+            String suffix = tail < 20 ? (tail == 1 ? "eins" : small[tail])
+                    : (tail % 10 == 0 ? "" : small[tail % 10] + "und") + tens[tail / 10];
+            m.appendReplacement(out, small[value / 100] + "hundert" + suffix);
+        }
+        m.appendTail(out);
+        return out.toString();
     }
 
     private static String first(Bundle b) {

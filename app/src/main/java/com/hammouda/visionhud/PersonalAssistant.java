@@ -162,8 +162,9 @@ final class PersonalAssistant {
                 @Override public void onError(int error) {
                     if (!current()) return;
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (++silenceCount >= 3) {
-                            endWith("Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
+                        if (++silenceCount >= (knowledgeAllowed ? 2 : 3)) {
+                            endWith(knowledgeAllowed ? "Sprachsitzung beendet." :
+                                    "Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
                         }
                         speakThenListen(session, knowledgeAllowed
                                 ? "Ich habe dich nicht verstanden. Bitte wiederhole deine Frage."
@@ -179,7 +180,7 @@ final class PersonalAssistant {
                     if (!current()) return;
                     String heard = first(b);
                     if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
-                    stopCapture(); silenceCount = 0;
+                    stopCapture();
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
                     if (localSetting != null) {
                         String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
@@ -190,6 +191,7 @@ final class PersonalAssistant {
                         }
                         String confirmation = localSetting.apply(heard);
                         if (confirmation != null) {
+                            silenceCount = 0;
                             remember("user", heard);
                             remember("assistant", confirmation);
                             speakThenListen(session, confirmation);
@@ -203,6 +205,12 @@ final class PersonalAssistant {
                             AiProvider.Reply reply = provider.respond(request);
                             main.post(() -> {
                                 if (!valid(session)) return;
+                                if (knowledgeAllowed && reply.action == AiProvider.Action.CLARIFY) {
+                                    if (++silenceCount >= 2) {
+                                        endWith("Sprachsitzung beendet.");
+                                        return;
+                                    }
+                                } else silenceCount = 0;
                                 remember("assistant", reply.message);
                                 switch (reply.action) {
                                     case SEARCH_DESTINATION:

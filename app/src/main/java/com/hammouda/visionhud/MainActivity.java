@@ -72,7 +72,8 @@ public class MainActivity extends AppCompatActivity {
     private Runnable pendingMicrophoneRequest;
     private static final int REQUEST_MICROPHONE = 101;
     private static final int REQUEST_WAKE_TEST = 102;
-    private boolean wakeOptIn, wakePermissionAsked;
+    private boolean wakeOptIn, wakePermissionAsked, wakePermissionPending;
+    private int wakeTransientErrors;
     private long wakeWindowUntil;
     private Runnable wakeRetry;
     private android.media.MediaPlayer wakePlayer;
@@ -248,6 +249,10 @@ public class MainActivity extends AppCompatActivity {
             standaloneSpeedLimit = state.getBoolean("standaloneSpeedLimit", false);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
+            wakeOptIn = state.getBoolean("wakeOptIn", false);
+            wakePermissionAsked = state.getBoolean("wakePermissionAsked", false);
+            wakePermissionPending = state.getBoolean("wakePermissionPending", false);
+            wakeWindowUntil = state.getLong("wakeWindowUntil", 0L);
             destinationName = state.getString("destinationName", "");
             if (state.containsKey("destinationLat")) {
                 if (initializeHere()) {
@@ -265,6 +270,8 @@ public class MainActivity extends AppCompatActivity {
     private void beginSession() {
         wakeOptIn = false;
         wakePermissionAsked = false;
+        wakePermissionPending = false;
+        wakeTransientErrors = 0;
         wakeWindowUntil = 0;
         stopLocation();
         routeSummary.setText("");
@@ -485,6 +492,7 @@ public class MainActivity extends AppCompatActivity {
         enableWake.setOnCheckedChangeListener((button, checked) -> {
             wakeOptIn = checked;
             wakePermissionAsked = false;
+            wakeTransientErrors = 0;
             wakeWindowUntil = 0;
         });
         content.addView(enableWake, new LinearLayout.LayoutParams(-1, -2));
@@ -742,6 +750,8 @@ public class MainActivity extends AppCompatActivity {
                         == PackageManager.PERMISSION_GRANTED) startWakeTest();
                 else if (!wakePermissionAsked) {
                     wakePermissionAsked = true;
+                    wakePermissionPending = true;
+                    android.util.Log.i("VisionHUD", "Requesting wake microphone permission");
                     requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
                 }
             }
@@ -790,7 +800,7 @@ public class MainActivity extends AppCompatActivity {
             wakeRetry = null;
             startWakeTest();
         };
-        handler.postDelayed(wakeRetry, 1200);
+        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? 1200L : 2500L);
     }
 
     // Bounded opt-in parked prototype; not a production keyword engine or driving feature.
@@ -811,7 +821,11 @@ public class MainActivity extends AppCompatActivity {
                     android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(this);
             wakeRecognizer = active;
             active.setRecognitionListener(new android.speech.RecognitionListener() {
-                @Override public void onReadyForSpeech(Bundle p) {}
+                @Override public void onReadyForSpeech(Bundle p) {
+                    if (wakeRecognizer == active) {
+                        android.util.Log.i("VisionHUD", "Wake recognition ready (parked)");
+                    }
+                }
                 @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
@@ -821,11 +835,19 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onError(int error) {
                     if (wakeRecognizer != active) return;
                     stopWakeRecognition();
+                    android.util.Log.w("VisionHUD", "Wake recognition error " + error);
                     if (error == android.speech.SpeechRecognizer.ERROR_NO_MATCH
-                            || error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT) scheduleWakeRetry();
-                    else {
+                            || error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        wakeTransientErrors = 0;
+                        scheduleWakeRetry();
+                    } else if ((error == android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || error == android.speech.SpeechRecognizer.ERROR_CLIENT
+                            || error == android.speech.SpeechRecognizer.ERROR_SERVER)
+                            && ++wakeTransientErrors <= 3) {
+                        scheduleWakeRetry();
+                    } else {
                         wakeOptIn = false;
-                        android.util.Log.w("VisionHUD", "Wake recognition error " + error);
+                        android.util.Log.w("VisionHUD", "Wake recognition disabled after error");
                     }
                 }
                 @Override public void onResults(Bundle b) {
@@ -839,8 +861,10 @@ public class MainActivity extends AppCompatActivity {
                         matched = normalized.equals("heybmw") || normalized.equals("heybeemwe")
                                 || normalized.equals("heybemwe");
                     }
+                    wakeTransientErrors = 0;
                     stopWakeRecognition();
                     if (!canTestWake()) return;
+                    android.util.Log.i("VisionHUD", "Wake result matched=" + matched);
                     if (matched) {
                         // Allow the previous recognizer to release its microphone before handoff.
                         wakeHandoff = () -> {
@@ -865,6 +889,7 @@ public class MainActivity extends AppCompatActivity {
                 }
             };
             handler.postDelayed(wakeTestTimeout, 12000);
+            android.util.Log.i("VisionHUD", "Starting local wake recognition (parked)");
             active.startListening(intent);
         } catch (RuntimeException e) {
             stopWakeRecognition();
@@ -1639,7 +1664,9 @@ public class MainActivity extends AppCompatActivity {
                                                       int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == REQUEST_WAKE_TEST) {
+            wakePermissionPending = false;
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                android.util.Log.i("VisionHUD", "Wake microphone permission granted");
                 // The next fresh stationary GPS fix arms recognition after permission returns.
             } else {
                 wakeOptIn = false;
@@ -1702,7 +1729,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onStop() {
-        restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission;
+        restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         stopLocation();
         if (stage == HUD) showUnavailable("Warte auf GPS-Signal");
         super.onStop();
@@ -1714,6 +1741,10 @@ public class MainActivity extends AppCompatActivity {
         out.putBoolean("standaloneSpeedLimit", standaloneSpeedLimit);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
+        out.putBoolean("wakeOptIn", wakeOptIn);
+        out.putBoolean("wakePermissionAsked", wakePermissionAsked);
+        out.putBoolean("wakePermissionPending", wakePermissionPending);
+        out.putLong("wakeWindowUntil", wakeWindowUntil);
         out.putString("destinationName", destinationName);
         if (destination != null) {
             out.putDouble("destinationLat", destination.latitude);

@@ -31,6 +31,7 @@ final class PersonalAssistant {
     private TextView status;
     private Consumer<String> result;
     private Runnable speechFallback;
+    private int microphoneRetries;
     private Runnable sessionEnded;
     private java.util.function.Function<String, String> localSetting;
 
@@ -83,7 +84,7 @@ final class PersonalAssistant {
         this.sessionEnded = sessionEnded;
         this.localSetting = localSetting;
         this.face = face; this.status = status; this.result = result;
-        busy = true; silenceCount = 0;
+        busy = true; silenceCount = 0; microphoneRetries = 0;
         startCapture(generation);
     }
 
@@ -142,18 +143,30 @@ final class PersonalAssistant {
 
     private void startCapture(int session) {
         if (!valid(session)) return;
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein."); return;
+        boolean localRecognition = knowledgeAllowed && android.os.Build.VERSION.SDK_INT >= 31
+                && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
+        if (!localRecognition && (knowledgeAllowed || !SpeechRecognizer.isRecognitionAvailable(context))) {
+            endWith("Spracherkennung nicht verfügbar."); return;
         }
         stopCapture();
         final int token = capture;
-        face.setState("listening"); status.setText("Ich höre zu …");
+        face.setState("idle"); status.setText("Mikrofon wird vorbereitet …");
         try {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(context);
+            recognizer = localRecognition ? SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                    : SpeechRecognizer.createSpeechRecognizer(context);
+            android.util.Log.i("VisionHUD", "Assistant STT start local=" + localRecognition);
             recognizer.setRecognitionListener(new RecognitionListener() {
                 private boolean current() { return valid(session) && token == capture; }
-                @Override public void onReadyForSpeech(Bundle p) {}
-                @Override public void onBeginningOfSpeech() {}
+                @Override public void onReadyForSpeech(Bundle p) {
+                    if (current()) {
+                        face.setState("listening");
+                        status.setText("Ich höre zu …");
+                        android.util.Log.i("VisionHUD", "Assistant STT ready");
+                    }
+                }
+                @Override public void onBeginningOfSpeech() {
+                    if (current()) android.util.Log.i("VisionHUD", "Assistant STT speech started");
+                }
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {
@@ -161,6 +174,15 @@ final class PersonalAssistant {
                 }
                 @Override public void onError(int error) {
                     if (!current()) return;
+                    android.util.Log.w("VisionHUD", "Assistant STT error=" + error);
+                    if (knowledgeAllowed && (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                            || error == SpeechRecognizer.ERROR_CLIENT)
+                            && microphoneRetries++ < 2) {
+                        stopCapture();
+                        status.setText("Mikrofon wird erneut vorbereitet …");
+                        main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 800);
+                        return;
+                    }
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                         if (++silenceCount >= (knowledgeAllowed ? 2 : 3)) {
                             endWith(knowledgeAllowed ? "Sprachsitzung beendet." :
@@ -181,12 +203,22 @@ final class PersonalAssistant {
                     String heard = first(b);
                     if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
                     stopCapture();
+                    microphoneRetries = 0;
+                    android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
                     if (localSetting != null) {
                         String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
                         if (normalized.equals("abbrechen") || normalized.equals("stopp")
                                 || normalized.equals("beenden") || normalized.equals("danke das war alles")) {
                             endWith("Abgebrochen.");
+                            return;
+                        }
+                        if (normalized.matches("(hi|hey|hallo|servus|guten morgen|guten tag|guten abend)")) {
+                            silenceCount = 0;
+                            remember("user", heard);
+                            String greeting = "Hallo! Wie kann ich dir helfen?";
+                            remember("assistant", greeting);
+                            speakThenListen(session, greeting);
                             return;
                         }
                         String confirmation = localSetting.apply(heard);
@@ -203,6 +235,7 @@ final class PersonalAssistant {
                     worker.submit(() -> {
                         try {
                             AiProvider.Reply reply = provider.respond(request);
+                            android.util.Log.i("VisionHUD", "Assistant AI action=" + reply.action);
                             main.post(() -> {
                                 if (!valid(session)) return;
                                 if (knowledgeAllowed && reply.action == AiProvider.Action.CLARIFY) {
@@ -250,7 +283,8 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            if (localRecognition) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
             android.util.Log.e("VisionHUD", "Assistant microphone failed", e);

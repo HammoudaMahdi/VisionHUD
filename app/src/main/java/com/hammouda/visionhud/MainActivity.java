@@ -101,6 +101,7 @@ public class MainActivity extends AppCompatActivity {
     private MapMarker destinationMarker;
     private Location latestFix;
     private long overviewUntil;
+    private double cameraDistanceMeters = 650.0;
     private android.animation.ObjectAnimator limitPulse;
     private View brandHeader, headerDivider;
     private boolean navigationBarHidden;
@@ -266,6 +267,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
+        cameraDistanceMeters = 650.0;
         wakeOptIn = false;
         wakePermissionAsked = false;
         wakePermissionPending = false;
@@ -964,6 +966,18 @@ public class MainActivity extends AppCompatActivity {
         if (!canTestWake() || !wakePanelVisible()) return null;
         String command = transcript.toLowerCase(java.util.Locale.GERMAN)
                 .replaceAll("[.!?]+$", "").trim();
+        boolean zoomOut = command.matches("(bitte )?(zoom(e)?( (bitte|weiter|etwas))? (raus|heraus)|zoom out|karte verkleinern|verkleinere die karte|aus der karte herauszoomen|kannst du (bitte )?(aus der karte )?herauszoomen)( bitte)?");
+        boolean zoomIn = command.matches("(bitte )?(zoom(e)?( (bitte|weiter|etwas))? (rein|hinein)|zoom in|karte vergrößern|vergrößere die karte|in die karte hineinzoomen|kannst du (bitte )?(in die karte )?hineinzoomen)( bitte)?");
+        if (zoomOut || zoomIn) {
+            if (mode == SPEED || hereMap == null || !mapSceneReady || latestFix == null)
+                return "Die Karte ist gerade nicht verfügbar.";
+            double previous = cameraDistanceMeters;
+            cameraDistanceMeters = Math.max(200.0, Math.min(5000.0,
+                    previous * (zoomOut ? 1.6 : 1.0 / 1.6)));
+            if (previous == cameraDistanceMeters) return "Die Zoomgrenze ist erreicht.";
+            followPosition();
+            return zoomOut ? "Ich habe die Karte herausgezoomt." : "Ich habe die Karte herangezoomt.";
+        }
         boolean enable = command.equals("aktiviere sprachhinweise")
                 || command.equals("schalte sprachhinweise ein");
         boolean disable = command.equals("deaktiviere sprachhinweise")
@@ -1271,7 +1285,7 @@ public class MainActivity extends AppCompatActivity {
             if (isRouteOverview() && fix.getSpeed() == 0f) return;
             if (overviewUntil != 0) endRouteOverview();
             hereMap.getCamera().lookAt(coordinates, new GeoOrientationUpdate(displayedBearing, 0.0),
-                    new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 650));
+                    new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, cameraDistanceMeters));
         } catch (RuntimeException e) {
             android.util.Log.w("VisionHUD", "Position rendering failed", e);
         }

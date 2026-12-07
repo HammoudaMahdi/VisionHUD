@@ -20,6 +20,10 @@ final class GemmaLocalProvider implements AiProvider {
     }
 
     @Override public Reply respond(Request request) throws Exception {
+        if (request.knowledgeAllowed) {
+            Reply fact = verifiedBmwFact(request.transcript);
+            if (fact != null) return fact;
+        }
         File model = modelFile();
         if (!model.isFile() || model.length() < 100_000_000L)
             throw new java.io.FileNotFoundException("Gemma model is missing");
@@ -36,6 +40,15 @@ final class GemmaLocalProvider implements AiProvider {
             android.util.Log.i("VisionHUD", "Gemma mode=" + (chat ? "conversation" : "navigation")
                     + " outputLength=" + (response == null ? 0 : response.length()));
             Reply reply = chat ? parseConversation(response) : parse(response);
+            if (chat && reply.action == Action.ANSWER
+                    && normalize(reply.message).equals(normalize(request.transcript))) {
+                android.util.Log.w("VisionHUD", "Gemma echoed input; retrying once");
+                reply = parseConversation(engine.generateResponse(conversationPrompt(request)
+                        + "\nBeantworte die Frage. Wiederhole sie nicht."));
+                if (reply.action == Action.ANSWER
+                        && normalize(reply.message).equals(normalize(request.transcript)))
+                    reply = new Reply(Action.CLARIFY, "", "Dazu habe ich gerade keine verlässliche Antwort.");
+            }
             android.util.Log.i("VisionHUD", "Gemma decoded action=" + reply.action);
             return reply;
         } finally {
@@ -70,10 +83,29 @@ final class GemmaLocalProvider implements AiProvider {
         return t.matches("(?s)^(bitte\\s+)?(navigiere\\s+(mich\\s+)?(nach|zu|zum|zur)|fahr(e)?\\s+mich\\s+(nach|zu|zum|zur)|suche\\s+(das\\s+ziel|die\\s+adresse))\\s+.+");
     }
 
+    private static String normalize(String text) {
+        return text.toLowerCase(java.util.Locale.GERMAN).replaceAll("[^\\p{L}\\p{N}]+", "");
+    }
+
+    // Narrow verified offline FAQ; source: BMW Group official company history,
+    // https://www.bmwgroup.com/de/unternehmen/historie.html
+    static Reply verifiedBmwFact(String transcript) {
+        String q = transcript.toLowerCase(java.util.Locale.GERMAN);
+        if (!q.matches("(?s).*\\bbmw\\b.*")) return null;
+        if (q.matches("(?s).*(wann|seit wann|gründungsjahr|gründungsdatum).*")
+                && q.matches("(?s).*(gegründet|gründung|gründungsjahr|gründungsdatum|entstanden|gibt es).*"))
+            return new Reply(Action.ANSWER, "", "Das offizielle Gründungsdatum von BMW ist der 7. März 1916.");
+        if (q.matches("(?s).*\\b(vw|volkswagen)\\b.*")
+                && q.matches("(?s).*(gehört|gehörte|übernommen|besessen|tochter|teil von|teil des).*"))
+            return new Reply(Action.ANSWER, "", "BMW gehörte nicht zum Volkswagen-Konzern. BMW und Volkswagen sind eigenständige Automobilkonzerne.");
+        return null;
+    }
+
     static String conversationPrompt(Request request) {
         StringBuilder text = new StringBuilder(
                 "Du bist der VisionHUD Sprachassistent. Antworte freundlich und natürlich auf Deutsch, "
                 + "in ein bis drei kurzen Sätzen. Antworte als normaler Text, ohne JSON oder Markdown. "
+                + "Wiederhole niemals nur die Frage. Erfinde keine Fakten. Bei Unsicherheit sage ausdrücklich, dass du es nicht weißt. "
                 + "Bei einer Begrüßung oder der Frage wie es dir geht, antworte freundlich, ohne menschliche Gefühle vorzutäuschen. "
                 + "Beantworte harmlose allgemeine Fragen zu Technik, Wissenschaft, Geschichte, Geografie und Alltag. "
                 + "Wenn du etwas nicht weißt, sage es. Du hast keinen Live-Internetzugriff. "

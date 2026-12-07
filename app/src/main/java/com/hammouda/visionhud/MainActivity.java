@@ -74,7 +74,10 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_WAKE_TEST = 102;
     private android.widget.Button wakeTestButton;
     private android.speech.SpeechRecognizer wakeRecognizer;
-    private AlertDialog wakeTestDialog;
+    private LinearLayout wakeAssistantPanel;
+    private AssistantFaceView wakeAssistantFace;
+    private TextView wakeAssistantStatus;
+    private Runnable wakeHandoff;
     private Runnable wakeTestTimeout;
     private long lastZeroFix = -1;
     private int zeroSamples;
@@ -224,7 +227,7 @@ public class MainActivity extends AppCompatActivity {
         wakeTestButton.setAllCaps(false);
         wakeTestButton.setVisibility(View.GONE);
         wakeTestButton.setOnClickListener(v -> {
-            if (wakeRecognizer != null || wakeTestDialog != null) {
+            if (wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null) {
                 stopWakeTest();
                 return;
             }
@@ -247,6 +250,19 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams wakeParams = new LinearLayout.LayoutParams(-2, -2);
         wakeParams.gravity = Gravity.CENTER_HORIZONTAL;
         root.addView(wakeTestButton, root.indexOfChild(findViewById(R.id.change_mode)), wakeParams);
+        wakeAssistantPanel = new LinearLayout(this);
+        wakeAssistantPanel.setOrientation(LinearLayout.VERTICAL);
+        wakeAssistantPanel.setGravity(Gravity.CENTER);
+        wakeAssistantPanel.setVisibility(View.GONE);
+        wakeAssistantFace = new AssistantFaceView(this);
+        wakeAssistantPanel.addView(wakeAssistantFace, new LinearLayout.LayoutParams(dp(110), dp(95)));
+        wakeAssistantStatus = label("", 13, 0xffc7d2df, "sans-serif");
+        wakeAssistantStatus.setGravity(Gravity.CENTER);
+        wakeAssistantStatus.setMaxLines(3);
+        wakeAssistantStatus.setPadding(dp(8), 0, dp(8), dp(4));
+        wakeAssistantPanel.addView(wakeAssistantStatus, new LinearLayout.LayoutParams(-1, -2));
+        root.addView(wakeAssistantPanel, root.indexOfChild(wakeTestButton),
+                new LinearLayout.LayoutParams(-1, -2));
         applyBrightness();
         if (state == null) {
             beginSession();
@@ -744,21 +760,29 @@ public class MainActivity extends AppCompatActivity {
         if (wakeTestButton != null) wakeTestButton.setText("Hey BMW testen (Stand)");
     }
 
+    private boolean wakePanelVisible() {
+        return wakeAssistantPanel != null && wakeAssistantPanel.getVisibility() == View.VISIBLE;
+    }
+
+    private void hideWakePanel() {
+        if (wakeAssistantPanel != null) wakeAssistantPanel.setVisibility(View.GONE);
+        if (wakeAssistantStatus != null) wakeAssistantStatus.setText("");
+        if (wakeTestButton != null) wakeTestButton.setText("Hey BMW testen (Stand)");
+    }
+
     private void stopWakeTest() {
         stopWakeRecognition();
-        AlertDialog old = wakeTestDialog;
-        wakeTestDialog = null;
-        if (old != null) {
-            if (assistant != null) assistant.cancel();
-            old.dismiss();
-        }
+        if (wakeHandoff != null) handler.removeCallbacks(wakeHandoff);
+        wakeHandoff = null;
+        if (wakePanelVisible() && assistant != null) assistant.cancel();
+        hideWakePanel();
     }
 
     // One bounded, explicitly enabled, on-device speech session for a parked test.
     // Not an always-on keyword engine and not a driving feature.
     @SuppressWarnings("MissingPermission")
     private void startWakeTest() {
-        if (!canTestWake() || wakeRecognizer != null || wakeTestDialog != null
+        if (!canTestWake() || wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                    != PackageManager.PERMISSION_GRANTED) return;
         if (android.os.Build.VERSION.SDK_INT < 31
@@ -797,8 +821,14 @@ public class MainActivity extends AppCompatActivity {
                     }
                     stopWakeRecognition();
                     if (!canTestWake()) return;
-                    if (matched) showWakeAssistantTest();
-                    else Toast.makeText(MainActivity.this, "Hey BMW nicht erkannt", Toast.LENGTH_SHORT).show();
+                    if (matched) {
+                        // Allow the previous recognizer to release its microphone before handoff.
+                        wakeHandoff = () -> {
+                            wakeHandoff = null;
+                            if (canTestWake()) showWakeAssistantTest();
+                        };
+                        handler.postDelayed(wakeHandoff, 300);
+                    } else Toast.makeText(MainActivity.this, "Hey BMW nicht erkannt", Toast.LENGTH_SHORT).show();
                 }
             });
             android.content.Intent intent = new android.content.Intent(
@@ -821,32 +851,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showWakeAssistantTest() {
-        if (!canTestWake()) return;
-        LinearLayout content = newDialogContent("VISIONHUD PERSONAL ASSISTANT",
-                "Hey BMW", "Standtest · KI-Antworten können Fehler enthalten · keine Live-Informationen");
-        AssistantFaceView face = new AssistantFaceView(this);
-        content.addView(face, new LinearLayout.LayoutParams(-1, dp(115)));
-        TextView status = label("Ich höre zu …", 14, 0xffc7d2df, "sans-serif");
-        status.setGravity(Gravity.CENTER);
-        content.addView(status);
-        final AlertDialog test = new AlertDialog.Builder(this)
-                .setView(content).setNegativeButton("Beenden", null).create();
-        wakeTestDialog = test;
-        test.setOnDismissListener(d -> {
-            if (wakeTestDialog == test) {
-                wakeTestDialog = null;
-                assistant.cancel();
-            }
-        });
-        test.show();
-        assistant.listen(face, status, query -> {
-            if (wakeTestDialog != test || !canTestWake()) {
+        if (!canTestWake() || wakePanelVisible()) return;
+        wakeAssistantPanel.setScaleX(mirrored ? -1f : 1f);
+        wakeAssistantPanel.setVisibility(View.VISIBLE);
+        wakeTestButton.setText("Assistent beenden");
+        wakeAssistantStatus.setText("Ich höre zu …");
+        assistant.listen(wakeAssistantFace, wakeAssistantStatus, query -> {
+            if (!wakePanelVisible() || !canTestWake()) {
                 stopWakeTest();
                 return;
             }
-            assistant.cancel();
-            status.setText("Gemma hat als Ziel erkannt: " + query + " (nur Test)");
-        }, true);
+            assistant.continueAfterSearch("Ich habe " + query + " als Ziel verstanden. Im Standtest wird keine Route geändert.");
+        }, true, () -> hideWakePanel(), this::handleParkedAssistantSetting);
+    }
+
+    // Only explicit, allowlisted commands may change a setting. No model output
+    // executes Android intents or changes navigation automatically.
+    private String handleParkedAssistantSetting(String transcript) {
+        if (!canTestWake() || !wakePanelVisible()) return null;
+        String command = transcript.toLowerCase(java.util.Locale.GERMAN)
+                .replaceAll("[.!?]+$", "").trim();
+        boolean enable = command.equals("aktiviere sprachhinweise")
+                || command.equals("schalte sprachhinweise ein");
+        boolean disable = command.equals("deaktiviere sprachhinweise")
+                || command.equals("schalte sprachhinweise aus");
+        if (!enable && !disable) return null;
+        prefs.edit().putBoolean(VOICE_GUIDANCE, enable).apply();
+        voiceGuidance.setEnabled(enable);
+        return enable ? "Die Navigationssprachhinweise sind jetzt eingeschaltet."
+                : "Die Navigationssprachhinweise sind jetzt ausgeschaltet.";
     }
 
     private void renderMapPreview() {

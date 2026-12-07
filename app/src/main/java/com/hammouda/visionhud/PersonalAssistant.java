@@ -159,6 +159,7 @@ final class PersonalAssistant {
                     : SpeechRecognizer.createSpeechRecognizer(context);
             android.util.Log.i("VisionHUD", "Assistant STT start local=" + localRecognition);
             recognizer.setRecognitionListener(new RecognitionListener() {
+                private boolean speechStarted;
                 private boolean current() { return valid(session) && token == capture; }
                 @Override public void onReadyForSpeech(Bundle p) {
                     if (current()) {
@@ -168,7 +169,10 @@ final class PersonalAssistant {
                     }
                 }
                 @Override public void onBeginningOfSpeech() {
-                    if (current()) android.util.Log.i("VisionHUD", "Assistant STT speech started");
+                    if (current()) {
+                        speechStarted = true;
+                        android.util.Log.i("VisionHUD", "Assistant STT speech started");
+                    }
                 }
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
@@ -187,7 +191,8 @@ final class PersonalAssistant {
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (knowledgeAllowed && error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT && hadAnswer) {
+                        if (knowledgeAllowed && hadAnswer
+                                && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || !speechStarted)) {
                             if (awaitingFollowup) {
                                 endWith("Sprachsitzung beendet.");
                             } else {
@@ -212,7 +217,10 @@ final class PersonalAssistant {
                     }
                 }
                 @Override public void onPartialResults(Bundle b) {
-                    if (current() && !first(b).isEmpty()) status.setText(first(b));
+                    if (current() && !first(b).isEmpty()) {
+                        speechStarted = true;
+                        status.setText(first(b));
+                    }
                 }
                 @Override public void onResults(Bundle b) {
                     if (!current()) return;

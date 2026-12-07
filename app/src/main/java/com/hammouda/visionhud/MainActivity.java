@@ -72,7 +72,10 @@ public class MainActivity extends AppCompatActivity {
     private Runnable pendingMicrophoneRequest;
     private static final int REQUEST_MICROPHONE = 101;
     private static final int REQUEST_WAKE_TEST = 102;
-    private android.widget.Button wakeTestButton;
+    private boolean wakeOptIn, wakePermissionAsked;
+    private long wakeWindowUntil;
+    private Runnable wakeRetry;
+    private android.media.MediaPlayer wakePlayer;
     private android.speech.SpeechRecognizer wakeRecognizer;
     private LinearLayout wakeAssistantPanel;
     private AssistantFaceView wakeAssistantFace;
@@ -222,34 +225,6 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
         });
-        wakeTestButton = new android.widget.Button(this);
-        wakeTestButton.setText("Hey BMW testen (Stand)");
-        wakeTestButton.setAllCaps(false);
-        wakeTestButton.setVisibility(View.GONE);
-        wakeTestButton.setOnClickListener(v -> {
-            if (wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null) {
-                stopWakeTest();
-                return;
-            }
-            if (!canTestWake()) return;
-            new AlertDialog.Builder(this)
-                    .setTitle("Wake-Word-Test")
-                    .setMessage("Nur im sicher geparkten Fahrzeug oder am Testplatz. "
-                            + "Das Mikrofon lauscht einmalig bis zu 12 Sekunden lokal auf Hey BMW. "
-                            + "Nach der Aktivierung nutzt die Spracheingabe möglicherweise einen Android-Onlinedienst. "
-                            + "Es wird keine Route geändert.")
-                    .setNegativeButton("Abbrechen", null)
-                    .setPositiveButton("Test starten", (d, w) -> {
-                        if (!canTestWake()) return;
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                                == PackageManager.PERMISSION_GRANTED) startWakeTest();
-                        else requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
-                    }).show();
-        });
-        LinearLayout root = findViewById(R.id.main);
-        LinearLayout.LayoutParams wakeParams = new LinearLayout.LayoutParams(-2, -2);
-        wakeParams.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(wakeTestButton, root.indexOfChild(findViewById(R.id.change_mode)), wakeParams);
         wakeAssistantPanel = new LinearLayout(this);
         wakeAssistantPanel.setOrientation(LinearLayout.VERTICAL);
         wakeAssistantPanel.setGravity(Gravity.CENTER);
@@ -261,7 +236,8 @@ public class MainActivity extends AppCompatActivity {
         wakeAssistantStatus.setMaxLines(3);
         wakeAssistantStatus.setPadding(dp(8), 0, dp(8), dp(4));
         wakeAssistantPanel.addView(wakeAssistantStatus, new LinearLayout.LayoutParams(-1, -2));
-        root.addView(wakeAssistantPanel, root.indexOfChild(wakeTestButton),
+        LinearLayout hudRow = (LinearLayout) hud;
+        hudRow.addView(wakeAssistantPanel, hudRow.indexOfChild(speedPanel),
                 new LinearLayout.LayoutParams(-1, -2));
         applyBrightness();
         if (state == null) {
@@ -287,6 +263,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
+        wakeOptIn = false;
+        wakePermissionAsked = false;
+        wakeWindowUntil = 0;
         stopLocation();
         routeSummary.setText("");
         standaloneSpeedLimit = false;
@@ -311,7 +290,6 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderStage() {
         stopWakeTest();
-        if (wakeTestButton != null) wakeTestButton.setVisibility(View.GONE);
         pendingMicrophoneRequest = null;
         if (assistant != null) assistant.cancel();
         if (dialog != null) {
@@ -500,6 +478,17 @@ public class MainActivity extends AppCompatActivity {
     private void showModePicker() {
         LinearLayout content = newDialogContent("DISPLAY / INHALTE",
                 "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
+        android.widget.CheckBox enableWake = new android.widget.CheckBox(this);
+        enableWake.setText("Hey BMW im geparkten Stand aktivieren (2 Minuten)");
+        enableWake.setTextColor(Color.WHITE);
+        enableWake.setChecked(wakeOptIn);
+        enableWake.setOnCheckedChangeListener((button, checked) -> {
+            wakeOptIn = checked;
+            wakePermissionAsked = false;
+            wakeWindowUntil = 0;
+        });
+        content.addView(enableWake, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(label("Lokale Wake-Erkennung; danach kann die Android-Spracheingabe online arbeiten. Nur im sicher geparkten Fahrzeug oder am Testplatz.", 12, 0xffc1cbd9, "sans-serif"));
         String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
@@ -737,10 +726,25 @@ public class MainActivity extends AppCompatActivity {
         boolean enabled = canChangeMode() && !isRouteOverview();
         button.setEnabled(enabled);
         button.setVisibility(enabled ? View.VISIBLE : View.GONE);
-        if (wakeTestButton != null) {
-            boolean available = canTestWake();
-            wakeTestButton.setVisibility(available ? View.VISIBLE : View.GONE);
-            if (!available) stopWakeTest();
+        if (!canTestWake()) {
+            stopWakeTest();
+            if (latestFix != null && latestFix.hasSpeed() && latestFix.getSpeed() > 0f) {
+                wakeOptIn = false;
+            }
+        } else if (wakeOptIn) {
+            if (wakeWindowUntil == 0) wakeWindowUntil = SystemClock.elapsedRealtime() + 120000;
+            if (SystemClock.elapsedRealtime() >= wakeWindowUntil) {
+                wakeOptIn = false;
+                stopWakeTest();
+            } else if (!wakePanelVisible() && wakeRecognizer == null && wakeHandoff == null
+                    && wakeRetry == null) {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) startWakeTest();
+                else if (!wakePermissionAsked) {
+                    wakePermissionAsked = true;
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
+                }
+            }
         }
     }
 
@@ -757,7 +761,6 @@ public class MainActivity extends AppCompatActivity {
             old.cancel();
             old.destroy();
         }
-        if (wakeTestButton != null) wakeTestButton.setText("Hey BMW testen (Stand)");
     }
 
     private boolean wakePanelVisible() {
@@ -767,26 +770,39 @@ public class MainActivity extends AppCompatActivity {
     private void hideWakePanel() {
         if (wakeAssistantPanel != null) wakeAssistantPanel.setVisibility(View.GONE);
         if (wakeAssistantStatus != null) wakeAssistantStatus.setText("");
-        if (wakeTestButton != null) wakeTestButton.setText("Hey BMW testen (Stand)");
     }
 
     private void stopWakeTest() {
         stopWakeRecognition();
+        if (wakeRetry != null) handler.removeCallbacks(wakeRetry);
+        wakeRetry = null;
+        releaseWakePlayer();
         if (wakeHandoff != null) handler.removeCallbacks(wakeHandoff);
         wakeHandoff = null;
         if (wakePanelVisible() && assistant != null) assistant.cancel();
         hideWakePanel();
     }
 
-    // One bounded, explicitly enabled, on-device speech session for a parked test.
-    // Not an always-on keyword engine and not a driving feature.
+    private void scheduleWakeRetry() {
+        if (!wakeOptIn || !canTestWake() || wakeRetry != null
+                || SystemClock.elapsedRealtime() >= wakeWindowUntil) return;
+        wakeRetry = () -> {
+            wakeRetry = null;
+            startWakeTest();
+        };
+        handler.postDelayed(wakeRetry, 1200);
+    }
+
+    // Bounded opt-in parked prototype; not a production keyword engine or driving feature.
     @SuppressWarnings("MissingPermission")
     private void startWakeTest() {
-        if (!canTestWake() || wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null
+        if (!wakeOptIn || SystemClock.elapsedRealtime() >= wakeWindowUntil
+                || !canTestWake() || wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                    != PackageManager.PERMISSION_GRANTED) return;
         if (android.os.Build.VERSION.SDK_INT < 31
                 || !android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            wakeOptIn = false;
             Toast.makeText(this, "Lokale Wake-Word-Spracherkennung nicht verfügbar", Toast.LENGTH_LONG).show();
             return;
         }
@@ -805,8 +821,12 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onError(int error) {
                     if (wakeRecognizer != active) return;
                     stopWakeRecognition();
-                    if (canTestWake()) Toast.makeText(MainActivity.this,
-                            "Wake-Word-Test beendet (" + error + ")", Toast.LENGTH_SHORT).show();
+                    if (error == android.speech.SpeechRecognizer.ERROR_NO_MATCH
+                            || error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT) scheduleWakeRetry();
+                    else {
+                        wakeOptIn = false;
+                        android.util.Log.w("VisionHUD", "Wake recognition error " + error);
+                    }
                 }
                 @Override public void onResults(Bundle b) {
                     if (wakeRecognizer != active) return;
@@ -828,7 +848,7 @@ public class MainActivity extends AppCompatActivity {
                             if (canTestWake()) showWakeAssistantTest();
                         };
                         handler.postDelayed(wakeHandoff, 300);
-                    } else Toast.makeText(MainActivity.this, "Hey BMW nicht erkannt", Toast.LENGTH_SHORT).show();
+                    } else scheduleWakeRetry();
                 }
             });
             android.content.Intent intent = new android.content.Intent(
@@ -838,15 +858,18 @@ public class MainActivity extends AppCompatActivity {
             intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             intent.putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1);
-            wakeTestButton.setText("Lausche auf Hey BMW · Stopp");
             wakeTestTimeout = () -> {
-                if (wakeRecognizer == active) stopWakeRecognition();
+                if (wakeRecognizer == active) {
+                    stopWakeRecognition();
+                    scheduleWakeRetry();
+                }
             };
             handler.postDelayed(wakeTestTimeout, 12000);
             active.startListening(intent);
         } catch (RuntimeException e) {
             stopWakeRecognition();
-            Toast.makeText(this, "Wake-Word-Test konnte nicht starten", Toast.LENGTH_SHORT).show();
+            wakeOptIn = false;
+            android.util.Log.e("VisionHUD", "Wake recognition failed", e);
         }
     }
 
@@ -854,15 +877,69 @@ public class MainActivity extends AppCompatActivity {
         if (!canTestWake() || wakePanelVisible()) return;
         wakeAssistantPanel.setScaleX(mirrored ? -1f : 1f);
         wakeAssistantPanel.setVisibility(View.VISIBLE);
-        wakeTestButton.setText("Assistent beenden");
-        wakeAssistantStatus.setText("Ich höre zu …");
+        wakeAssistantStatus.setText("");
+        playWakeSoundThenListen();
+    }
+
+    private void releaseWakePlayer() {
+        android.media.MediaPlayer old = wakePlayer;
+        wakePlayer = null;
+        if (old != null) {
+            old.setOnCompletionListener(null);
+            old.setOnErrorListener(null);
+            old.release();
+        }
+    }
+
+    private void playWakeSoundThenListen() {
+        if (!canTestWake() || !wakePanelVisible()) return;
+        int sound = getResources().getIdentifier("assistant_wake", "raw", getPackageName());
+        if (sound == 0) {
+            android.util.Log.w("VisionHUD", "Missing assistant_wake raw resource");
+            startWakeDialogue();
+            return;
+        }
+        try {
+            wakePlayer = android.media.MediaPlayer.create(this, sound);
+            if (wakePlayer == null) {
+                startWakeDialogue();
+                return;
+            }
+            wakePlayer.setOnCompletionListener(player -> {
+                if (wakePlayer != player) return;
+                releaseWakePlayer();
+                startWakeDialogue();
+            });
+            wakePlayer.setOnErrorListener((player, what, extra) -> {
+                if (wakePlayer == player) {
+                    releaseWakePlayer();
+                    startWakeDialogue();
+                }
+                return true;
+            });
+            wakePlayer.start();
+        } catch (RuntimeException e) {
+            releaseWakePlayer();
+            android.util.Log.e("VisionHUD", "Wake sound failed", e);
+            startWakeDialogue();
+        }
+    }
+
+    private void startWakeDialogue() {
+        if (!canTestWake() || !wakePanelVisible()) {
+            stopWakeTest();
+            return;
+        }
         assistant.listen(wakeAssistantFace, wakeAssistantStatus, query -> {
             if (!wakePanelVisible() || !canTestWake()) {
                 stopWakeTest();
                 return;
             }
             assistant.continueAfterSearch("Ich habe " + query + " als Ziel verstanden. Im Standtest wird keine Route geändert.");
-        }, true, () -> hideWakePanel(), this::handleParkedAssistantSetting);
+        }, true, () -> {
+            hideWakePanel();
+            scheduleWakeRetry();
+        }, this::handleParkedAssistantSetting);
     }
 
     // Only explicit, allowlisted commands may change a setting. No model output
@@ -1375,6 +1452,8 @@ public class MainActivity extends AppCompatActivity {
         speedPanel.setScaleX(mirrored ? -1f : 1f);
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         ((LinearLayout) hud).setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        wakeAssistantPanel.setLayoutParams(new LinearLayout.LayoutParams(
+                landscape ? dp(130) : -1, landscape ? -1 : -2));
         boolean combined = mode == MAP_SPEED;
         mapPanel.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1,
                 landscape ? -1 : 0, combined ? (landscape ? 4f : 2.5f) : 1f));
@@ -1561,9 +1640,11 @@ public class MainActivity extends AppCompatActivity {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code == REQUEST_WAKE_TEST) {
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
-                if (canTestWake()) startWakeTest();
-                else Toast.makeText(this, "Bitte den Standtest erneut starten", Toast.LENGTH_SHORT).show();
-            } else Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
+                // The next fresh stationary GPS fix arms recognition after permission returns.
+            } else {
+                wakeOptIn = false;
+                Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
+            }
             return;
         }
         if (code == REQUEST_MICROPHONE) {

@@ -6,7 +6,7 @@ import java.util.List;
 
 /** Provider-independent boundary. Implementations run off the UI thread. */
 interface AiProvider {
-    enum Action { SEARCH_DESTINATION, CLARIFY, CANCEL }
+    enum Action { SEARCH_DESTINATION, CLARIFY, CANCEL, ANSWER }
 
     final class Turn {
         final String role, text;
@@ -18,8 +18,13 @@ interface AiProvider {
     final class Request {
         final String transcript;
         final List<Turn> history;
+        final boolean knowledgeAllowed;
         Request(String transcript, List<Turn> history) {
+            this(transcript, history, false);
+        }
+        Request(String transcript, List<Turn> history, boolean knowledgeAllowed) {
             this.transcript = transcript;
+            this.knowledgeAllowed = knowledgeAllowed;
             this.history = Collections.unmodifiableList(new ArrayList<>(history));
         }
     }

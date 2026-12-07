@@ -74,7 +74,6 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_WAKE_TEST = 102;
     private boolean wakeOptIn, wakePermissionAsked, wakePermissionPending;
     private int wakeTransientErrors;
-    private long wakeWindowUntil;
     private Runnable wakeRetry;
     private android.media.MediaPlayer wakePlayer;
     private android.speech.SpeechRecognizer wakeRecognizer;
@@ -252,7 +251,6 @@ public class MainActivity extends AppCompatActivity {
             wakeOptIn = state.getBoolean("wakeOptIn", false);
             wakePermissionAsked = state.getBoolean("wakePermissionAsked", false);
             wakePermissionPending = state.getBoolean("wakePermissionPending", false);
-            wakeWindowUntil = state.getLong("wakeWindowUntil", 0L);
             destinationName = state.getString("destinationName", "");
             if (state.containsKey("destinationLat")) {
                 if (initializeHere()) {
@@ -272,7 +270,6 @@ public class MainActivity extends AppCompatActivity {
         wakePermissionAsked = false;
         wakePermissionPending = false;
         wakeTransientErrors = 0;
-        wakeWindowUntil = 0;
         stopLocation();
         routeSummary.setText("");
         standaloneSpeedLimit = false;
@@ -486,17 +483,16 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout content = newDialogContent("DISPLAY / INHALTE",
                 "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
         android.widget.CheckBox enableWake = new android.widget.CheckBox(this);
-        enableWake.setText("Hey BMW im geparkten Stand aktivieren (2 Minuten)");
+        enableWake.setText("Hey BMW während der App-Nutzung aktivieren");
         enableWake.setTextColor(Color.WHITE);
         enableWake.setChecked(wakeOptIn);
         enableWake.setOnCheckedChangeListener((button, checked) -> {
             wakeOptIn = checked;
             wakePermissionAsked = false;
             wakeTransientErrors = 0;
-            wakeWindowUntil = 0;
         });
         content.addView(enableWake, new LinearLayout.LayoutParams(-1, -2));
-        content.addView(label("Lokale Wake-Erkennung; danach kann die Android-Spracheingabe online arbeiten. Nur im sicher geparkten Fahrzeug oder am Testplatz.", 12, 0xffc1cbd9, "sans-serif"));
+        content.addView(label("Lokale Wake-Erkennung im Vordergrund ohne Zeitlimit. Diese Testversion lauscht nur im sicher geparkten Stand; bei Bewegung oder fehlendem GPS stoppt sie. Mikrofon aus beim Verlassen der App.", 12, 0xffc1cbd9, "sans-serif"));
         String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
@@ -740,11 +736,7 @@ public class MainActivity extends AppCompatActivity {
                 wakeOptIn = false;
             }
         } else if (wakeOptIn) {
-            if (wakeWindowUntil == 0) wakeWindowUntil = SystemClock.elapsedRealtime() + 120000;
-            if (SystemClock.elapsedRealtime() >= wakeWindowUntil) {
-                wakeOptIn = false;
-                stopWakeTest();
-            } else if (!wakePanelVisible() && wakeRecognizer == null && wakeHandoff == null
+            if (!wakePanelVisible() && wakeRecognizer == null && wakeHandoff == null
                     && wakeRetry == null) {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED) startWakeTest();
@@ -794,8 +786,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void scheduleWakeRetry() {
-        if (!wakeOptIn || !canTestWake() || wakeRetry != null
-                || SystemClock.elapsedRealtime() >= wakeWindowUntil) return;
+        if (!wakeOptIn || !canTestWake() || wakeRetry != null) return;
         wakeRetry = () -> {
             wakeRetry = null;
             startWakeTest();
@@ -803,11 +794,11 @@ public class MainActivity extends AppCompatActivity {
         handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? 1200L : 2500L);
     }
 
-    // Bounded opt-in parked prototype; not a production keyword engine or driving feature.
+    // Foreground opt-in parked prototype using discrete local recognition sessions.
     @SuppressWarnings("MissingPermission")
     private void startWakeTest() {
-        if (!wakeOptIn || SystemClock.elapsedRealtime() >= wakeWindowUntil
-                || !canTestWake() || wakeRecognizer != null || wakePanelVisible() || wakeHandoff != null
+        if (!wakeOptIn || !canTestWake() || wakeRecognizer != null
+                || wakePanelVisible() || wakeHandoff != null
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                    != PackageManager.PERMISSION_GRANTED) return;
         if (android.os.Build.VERSION.SDK_INT < 31
@@ -1706,6 +1697,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        resumed = false;
         stopWakeTest();
         if (assistant != null) assistant.cancel();
         stopPositionAnimation(true);
@@ -1744,7 +1736,6 @@ public class MainActivity extends AppCompatActivity {
         out.putBoolean("wakeOptIn", wakeOptIn);
         out.putBoolean("wakePermissionAsked", wakePermissionAsked);
         out.putBoolean("wakePermissionPending", wakePermissionPending);
-        out.putLong("wakeWindowUntil", wakeWindowUntil);
         out.putString("destinationName", destinationName);
         if (destination != null) {
             out.putDouble("destinationLat", destination.latitude);

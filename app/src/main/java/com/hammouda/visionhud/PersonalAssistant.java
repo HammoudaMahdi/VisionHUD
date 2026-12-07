@@ -31,6 +31,8 @@ final class PersonalAssistant {
     private TextView status;
     private Consumer<String> result;
     private Runnable speechFallback;
+    private Runnable sessionEnded;
+    private java.util.function.Function<String, String> localSetting;
 
     PersonalAssistant(Context context) { this(context, new GemmaLocalProvider(context)); }
     PersonalAssistant(Context context, AiProvider provider) {
@@ -58,6 +60,7 @@ final class PersonalAssistant {
         if (face != null) face.setState("idle");
         history.clear();
         face = null; status = null; result = null;
+        localSetting = null; sessionEnded = null;
     }
     void close() {
         closed = true; cancel(); worker.shutdownNow();
@@ -69,9 +72,16 @@ final class PersonalAssistant {
     }
 
     void listen(AssistantFaceView face, TextView status, Consumer<String> result, boolean knowledgeAllowed) {
+        listen(face, status, result, knowledgeAllowed, null, null);
+    }
+
+    void listen(AssistantFaceView face, TextView status, Consumer<String> result, boolean knowledgeAllowed,
+                Runnable sessionEnded, java.util.function.Function<String, String> localSetting) {
         cancel();
         if (closed) return;
         this.knowledgeAllowed = knowledgeAllowed;
+        this.sessionEnded = sessionEnded;
+        this.localSetting = localSetting;
         this.face = face; this.status = status; this.result = result;
         busy = true; silenceCount = 0;
         startCapture(generation);
@@ -91,8 +101,13 @@ final class PersonalAssistant {
 
     private void endWith(String message) {
         TextView old = status;
+        Runnable ended = sessionEnded;
         cancel();
         if (old != null) old.setText(message);
+        if (ended != null) {
+            android.util.Log.i("VisionHUD", "Assistant session ended");
+            ended.run();
+        }
     }
 
     private void speakThenListen(int session, String message) {
@@ -166,6 +181,21 @@ final class PersonalAssistant {
                     if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
                     stopCapture(); silenceCount = 0;
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
+                    if (localSetting != null) {
+                        String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
+                        if (normalized.equals("abbrechen") || normalized.equals("stopp")
+                                || normalized.equals("beenden") || normalized.equals("danke das war alles")) {
+                            endWith("Abgebrochen.");
+                            return;
+                        }
+                        String confirmation = localSetting.apply(heard);
+                        if (confirmation != null) {
+                            remember("user", heard);
+                            remember("assistant", confirmation);
+                            speakThenListen(session, confirmation);
+                            return;
+                        }
+                    }
                     AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);
                     remember("user", heard);
                     worker.submit(() -> {
@@ -195,6 +225,7 @@ final class PersonalAssistant {
                                 }
                             });
                         } catch (Exception | LinkageError e) {
+                            android.util.Log.e("VisionHUD", "Assistant inference failed", e);
                             main.post(() -> {
                                 if (valid(session)) {
                                     if (e instanceof java.io.FileNotFoundException)
@@ -214,6 +245,7 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
+            android.util.Log.e("VisionHUD", "Assistant microphone failed", e);
             endWith("Das Mikrofon konnte nicht gestartet werden. Bitte gib dein Ziel ein.");
         }
     }

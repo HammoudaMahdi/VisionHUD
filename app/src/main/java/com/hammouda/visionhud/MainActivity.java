@@ -78,6 +78,10 @@ public class MainActivity extends AppCompatActivity {
     private static final int REQUEST_WAKE_TEST = 102;
     private boolean wakeOptIn, wakePermissionAsked, wakePermissionPending;
     private int wakeTransientErrors;
+    private int wakeCloseGeneration;
+    private long wakeCloseStarted = -1L;
+    private static final long WAKE_NORMAL_RETRY_MS = 100L;
+    private static final long WAKE_ERROR_RETRY_MS = 1800L;
     private Runnable wakeRetry;
     private android.media.MediaPlayer wakePlayer;
     private android.speech.SpeechRecognizer wakeRecognizer;
@@ -878,6 +882,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopWakeTest() {
+        wakeCloseGeneration++;
+        wakeCloseStarted = -1L;
         stopWakeRecognition();
         if (wakeRetry != null) handler.removeCallbacks(wakeRetry);
         wakeRetry = null;
@@ -894,14 +900,15 @@ public class MainActivity extends AppCompatActivity {
             wakeRetry = null;
             startWakeTest();
         };
-        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? 350L : 1800L);
+        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? WAKE_NORMAL_RETRY_MS : WAKE_ERROR_RETRY_MS);
     }
 
     // Foreground opt-in parked prototype using discrete local recognition sessions.
     @SuppressWarnings("MissingPermission")
     private void startWakeTest() {
         if (!wakeOptIn || !canTestWake() || wakeRecognizer != null
-                || wakePanelVisible() || wakeHandoff != null
+                || wakePanelVisible() || wakeHandoff != null || wakePlayer != null
+                || assistant.isBusy()
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                    != PackageManager.PERMISSION_GRANTED) return;
         if (android.os.Build.VERSION.SDK_INT < 31
@@ -918,6 +925,11 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onReadyForSpeech(Bundle p) {
                     if (wakeRecognizer == active) {
                         android.util.Log.i("VisionHUD", "Wake recognition ready (parked)");
+                        if (wakeCloseStarted >= 0L) {
+                            android.util.Log.i("VisionHUD", "Wake rearm after close: "
+                                    + (SystemClock.elapsedRealtime() - wakeCloseStarted) + " ms");
+                            wakeCloseStarted = -1L;
+                        }
                     }
                 }
                 @Override public void onBeginningOfSpeech() {}
@@ -1098,12 +1110,32 @@ public class MainActivity extends AppCompatActivity {
                 hideWakePanel();
                 return;
             }
-            wakeAssistantStatus.setText("");
-            wakeAssistantFace.animateExit(() -> {
-                hideWakePanel();
-                playAssistantSound(this::scheduleWakeRetry);
-            });
+            finishWakeDialogue();
         }, this::handleParkedAssistantSetting);
+    }
+
+    private void finishWakeDialogue() {
+        wakeCloseStarted = SystemClock.elapsedRealtime();
+        final int closing = ++wakeCloseGeneration;
+        final boolean[] completed = {false, false};
+        Runnable rearm = () -> {
+            if (closing != wakeCloseGeneration || !canTestWake() || !wakeOptIn) return;
+            if (completed[0] && completed[1]) scheduleWakeRetry();
+        };
+        wakeAssistantStatus.setText("");
+        // Run the existing visual exit and closing tone together. Neither may
+        // reactivate recognition alone; the microphone stays off during audio.
+        wakeAssistantFace.animateExit(() -> {
+            if (closing != wakeCloseGeneration) return;
+            hideWakePanel();
+            completed[0] = true;
+            rearm.run();
+        });
+        playAssistantSound(() -> {
+            if (closing != wakeCloseGeneration) return;
+            completed[1] = true;
+            rearm.run();
+        });
     }
 
     // Only explicit, allowlisted commands may change a setting. No model output

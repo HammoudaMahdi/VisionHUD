@@ -53,6 +53,22 @@ final class AssistantFaceView extends View {
         right.close();
     }
 
+    void resetExitAnimation() {
+        animate().cancel();
+        setRotationX(0f);
+        setTranslationY(0f);
+        setAlpha(1f);
+    }
+
+    void animateExit(Runnable finished) {
+        resetExitAnimation();
+        setCameraDistance(8000f * getResources().getDisplayMetrics().density);
+        animate().rotationX(-70f).translationY(getHeight() * .28f).alpha(0f)
+                .setDuration(320L)
+                .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                .withEndAction(finished).start();
+    }
+
     void playAcknowledgement() {
         touchStarted = SystemClock.uptimeMillis();
         invalidate();
@@ -139,6 +155,6 @@ final class AssistantFaceView extends View {
             c.drawPath(heart,p); p.setAlpha(255); c.restore();
         }
         c.restore();
-        if (isShown()) postInvalidateDelayed(33);
+        if (isShown() && !"waiting".equals(state)) postInvalidateDelayed(33);
     }
 }

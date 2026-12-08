@@ -780,19 +780,28 @@ public class MainActivity extends AppCompatActivity {
             if (latestFix != null && latestFix.hasSpeed() && latestFix.getSpeed() > 0f) {
                 wakeOptIn = false;
             }
-        } else if (wakeOptIn) {
-            if (!wakePanelVisible() && wakeRecognizer == null && wakeHandoff == null
-                    && wakeRetry == null && wakePlayer == null) {
-                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                        == PackageManager.PERMISSION_GRANTED) startWakeTest();
-                else if (!wakePermissionAsked) {
-                    wakePermissionAsked = true;
-                    wakePermissionPending = true;
-                    android.util.Log.i("VisionHUD", "Requesting wake microphone permission");
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
-                }
-            }
         }
+        prepareWakeAssistant();
+    }
+
+    private void prepareWakeAssistant() {
+        if (stage != HUD || !resumed || !wakeOptIn || isFinishing()
+                || requestingPermission || dndPromptShowing || !hasFineLocation()) return;
+        // Prepare the permission as soon as the HUD opens, without opening the
+        // microphone before fresh stationary GPS fixes confirm the test is safe.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            if (!wakePermissionAsked && !wakePermissionPending) {
+                wakePermissionAsked = true;
+                wakePermissionPending = true;
+                android.util.Log.i("VisionHUD", "Preparing wake microphone permission at HUD startup");
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_WAKE_TEST);
+            }
+            return;
+        }
+        if (canTestWake() && !wakePanelVisible() && wakeRecognizer == null
+                && wakeHandoff == null && wakeRetry == null && wakePlayer == null)
+            startWakeTest();
     }
 
     private boolean canTestWake() {
@@ -985,7 +994,7 @@ public class MainActivity extends AppCompatActivity {
         wakeAssistantFace.resetExitAnimation();
         // Only a successful wake word opens the panel. During stationary
         // initial route calculation, use the map area rather than another column.
-        placeWakePanel(mode != SPEED && route == null);
+        placeWakePanel(mode != SPEED && (route == null || routePending || !mapSceneReady));
         wakeAssistantPanel.setVisibility(View.VISIBLE);
         wakeAssistantStatus.setText("");
         playAssistantSound(this::startWakeDialogue);
@@ -1696,7 +1705,7 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             listening = true;
-            } catch (SecurityException | IllegalArgumentException e) {
+        } catch (SecurityException | IllegalArgumentException e) {
             showUnavailable("GPS nicht verfügbar");
         }
     }
@@ -1827,7 +1836,7 @@ public class MainActivity extends AppCompatActivity {
             wakePermissionPending = false;
             if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
                 android.util.Log.i("VisionHUD", "Wake microphone permission granted");
-                // The next fresh stationary GPS fix arms recognition after permission returns.
+                prepareWakeAssistant();
             } else {
                 wakeOptIn = false;
                 Toast.makeText(this, "Mikrofon nicht freigegeben", Toast.LENGTH_SHORT).show();
@@ -1847,8 +1856,10 @@ public class MainActivity extends AppCompatActivity {
         requestingPermission = false;
         restartSession = false;
         if (stage != HUD) return;
-        if (hasFineLocation()) startLocation();
-        else showUnavailable("Standortfreigabe fehlt");
+        if (hasFineLocation()) {
+            startLocation();
+            prepareWakeAssistant();
+        } else showUnavailable("Standortfreigabe fehlt");
     }
 
     private android.app.NotificationManager notificationManager() {
@@ -1935,6 +1946,7 @@ public class MainActivity extends AppCompatActivity {
         }
         updateNavigationBar();
         if (hereMap != null) hereMap.onResume();
+        prepareWakeAssistant();
     }
 
     @Override protected void onPause() {

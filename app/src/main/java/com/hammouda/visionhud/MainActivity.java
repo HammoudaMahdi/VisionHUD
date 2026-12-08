@@ -79,6 +79,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean wakeOptIn, wakePermissionAsked, wakePermissionPending;
     private int wakeTransientErrors;
     private int wakeCloseGeneration;
+    private boolean wakeClosing;
+    private static final long WAKE_DIALOGUE_REARM_MS = 400L;
     private long wakeCloseStarted = -1L;
     private static final long WAKE_NORMAL_RETRY_MS = 100L;
     private static final long WAKE_ERROR_RETRY_MS = 1800L;
@@ -824,7 +826,7 @@ public class MainActivity extends AppCompatActivity {
         }
         logWakeStartupState("stationary; wake recognition eligible");
         if (!wakePanelVisible() && wakeRecognizer == null
-                && wakeHandoff == null && wakeRetry == null && wakePlayer == null)
+                && wakeHandoff == null && wakeRetry == null && wakePlayer == null && !wakeClosing)
             startWakeTest();
     }
 
@@ -883,6 +885,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void stopWakeTest() {
         wakeCloseGeneration++;
+        wakeClosing = false;
         wakeCloseStarted = -1L;
         stopWakeRecognition();
         if (wakeRetry != null) handler.removeCallbacks(wakeRetry);
@@ -895,19 +898,23 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void scheduleWakeRetry() {
-        if (!wakeOptIn || !canTestWake() || wakeRetry != null) return;
+        scheduleWakeRetry(wakeTransientErrors == 0 ? WAKE_NORMAL_RETRY_MS : WAKE_ERROR_RETRY_MS);
+    }
+
+    private void scheduleWakeRetry(long delayMs) {
+        if (!wakeOptIn || !canTestWake() || wakeRetry != null || wakeClosing) return;
         wakeRetry = () -> {
             wakeRetry = null;
             startWakeTest();
         };
-        handler.postDelayed(wakeRetry, wakeTransientErrors == 0 ? WAKE_NORMAL_RETRY_MS : WAKE_ERROR_RETRY_MS);
+        handler.postDelayed(wakeRetry, delayMs);
     }
 
     // Foreground opt-in parked prototype using discrete local recognition sessions.
     @SuppressWarnings("MissingPermission")
     private void startWakeTest() {
         if (!wakeOptIn || !canTestWake() || wakeRecognizer != null
-                || wakePanelVisible() || wakeHandoff != null || wakePlayer != null
+                || wakePanelVisible() || wakeHandoff != null || wakePlayer != null || wakeClosing
                 || assistant.isBusy()
                 || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                    != PackageManager.PERMISSION_GRANTED) return;
@@ -1115,12 +1122,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void finishWakeDialogue() {
+        if (wakeClosing) return;
+        wakeClosing = true;
         wakeCloseStarted = SystemClock.elapsedRealtime();
         final int closing = ++wakeCloseGeneration;
         final boolean[] completed = {false, false};
         Runnable rearm = () -> {
             if (closing != wakeCloseGeneration || !canTestWake() || !wakeOptIn) return;
-            if (completed[0] && completed[1]) scheduleWakeRetry();
+            if (completed[0] && completed[1]) {
+                wakeClosing = false;
+                android.util.Log.i("VisionHUD", "Wake close completed; waiting for microphone release");
+                scheduleWakeRetry(WAKE_DIALOGUE_REARM_MS);
+            }
         };
         wakeAssistantStatus.setText("");
         // Run the existing visual exit and closing tone together. Neither may

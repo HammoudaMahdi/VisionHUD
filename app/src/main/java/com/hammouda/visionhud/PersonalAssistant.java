@@ -85,7 +85,7 @@ final class PersonalAssistant {
         generation++; busy = false; stopCapture(); stopInterruptionCapture();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
-        if (tts != null && tts.isSpeaking()) tts.stop();
+        if (tts != null) tts.stop();
         if (face != null) {
             face.setState("idle");
             face.clearAcknowledgement();

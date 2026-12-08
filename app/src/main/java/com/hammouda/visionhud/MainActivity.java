@@ -612,7 +612,12 @@ public class MainActivity extends AppCompatActivity {
                             input.setText(query);
                             input.setSelection(input.length());
                             searchDestinations(query, results, assistant::continueAfterSearch);
-                        });
+                        }, false, () -> {
+                            searchGeneration++;
+                            face.setVisibility(View.GONE);
+                            voiceStatus.setVisibility(View.GONE);
+                            cancelRow.setVisibility(View.GONE);
+                        }, null);
                     })).show();
         });
         addAction(actions, "Suchen", true, () -> {

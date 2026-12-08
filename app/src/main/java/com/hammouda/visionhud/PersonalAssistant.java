@@ -24,6 +24,7 @@ final class PersonalAssistant {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private SpeechRecognizer recognizer, interruptionRecognizer;
+    private boolean captureTerminal, interruptionTerminal;
     private Runnable interruptionRetry;
     private TextToSpeech tts;
     private boolean speechReady, busy, closed, knowledgeAllowed;
@@ -58,15 +59,33 @@ final class PersonalAssistant {
     private void stopCapture() {
         clearCaptureTimeout();
         capture++;
-        if (recognizer != null) {
-            recognizer.cancel(); recognizer.destroy(); recognizer = null;
+        SpeechRecognizer old = recognizer;
+        boolean terminal = captureTerminal;
+        recognizer = null;
+        captureTerminal = false;
+        releaseRecognizer(old, terminal);
+    }
+    // A final result/error already ends a recognition request. Avoid sending a
+    // redundant cancel to the speech service; invalidate callbacks before release.
+    private void releaseRecognizer(SpeechRecognizer old, boolean terminal) {
+        if (old == null) return;
+        try {
+            if (!terminal) old.cancel();
+        } catch (RuntimeException e) {
+            android.util.Log.w("VisionHUD", "Assistant recognizer cancel failed", e);
+        } finally {
+            try { old.destroy(); }
+            catch (RuntimeException e) {
+                android.util.Log.w("VisionHUD", "Assistant recognizer release failed", e);
+            }
         }
     }
+
     void cancel() {
         generation++; busy = false; stopCapture(); stopInterruptionCapture();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
-        if (tts != null) tts.stop();
+        if (tts != null && tts.isSpeaking()) tts.stop();
         if (face != null) {
             face.setState("idle");
             face.clearAcknowledgement();
@@ -148,7 +167,9 @@ final class PersonalAssistant {
         cancel();
         if (old != null) old.setText(message);
         if (ended != null) {
-            android.util.Log.i("VisionHUD", "Assistant session ended");
+            android.util.Log.i("VisionHUD", "Assistant session ended: "
+                    + ("Abgebrochen.".equals(message) ? "abort" :
+                    "Sprachsitzung beendet.".equals(message) ? "timeout" : "other"));
             ended.run();
         }
     }
@@ -197,10 +218,9 @@ final class PersonalAssistant {
         interruptionRetry = null;
         SpeechRecognizer old = interruptionRecognizer;
         interruptionRecognizer = null;
-        if (old != null) {
-            old.cancel();
-            old.destroy();
-        }
+        boolean terminal = interruptionTerminal;
+        interruptionTerminal = false;
+        releaseRecognizer(old, terminal);
     }
 
     private boolean interruptionActive(int session, int token) {
@@ -259,12 +279,15 @@ final class PersonalAssistant {
                 @Override public void onEndOfSpeech() {}
                 @Override public void onPartialResults(Bundle b) { handle(b); }
                 @Override public void onResults(Bundle b) {
-                    if (!current() || handle(b)) return;
+                    if (!current()) return;
+                    interruptionTerminal = true;
+                    if (handle(b)) return;
                     stopInterruptionCapture();
                     retryInterruption(session, token, spoken);
                 }
                 @Override public void onError(int error) {
                     if (!current()) return;
+                    interruptionTerminal = true;
                     stopInterruptionCapture();
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
                         retryInterruption(session, token, spoken);
@@ -347,6 +370,7 @@ final class PersonalAssistant {
                 }
                 @Override public void onError(int error) {
                     if (!current()) return;
+                    captureTerminal = true;
                     android.util.Log.w("VisionHUD", "Assistant STT error=" + error);
                     if (knowledgeAllowed && (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY
                             || error == SpeechRecognizer.ERROR_CLIENT)
@@ -376,6 +400,7 @@ final class PersonalAssistant {
                 }
                 @Override public void onResults(Bundle b) {
                     if (!current()) return;
+                    captureTerminal = true;
                     String heard = first(b);
                     if (heard.isEmpty()) heard = latestPartial;
                     if (heard.isEmpty() || heard.length() > 1000) {

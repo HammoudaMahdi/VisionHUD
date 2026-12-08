@@ -31,9 +31,10 @@ final class PersonalAssistant {
     private AssistantFaceView face;
     private TextView status;
     private Consumer<String> result;
-    private Runnable speechFallback;
+    private static final long INPUT_SILENCE_MS = 2000L;
+    private Runnable speechFallback, captureTimeout;
     private int microphoneRetries;
-    private boolean hadAnswer, awaitingFollowup;
+    private boolean hadAnswer, awaitingFollowup, lastAnswerWasKnowledge;
     private Runnable sessionEnded;
     private java.util.function.Function<String, String> localSetting;
 
@@ -49,7 +50,13 @@ final class PersonalAssistant {
     boolean isBusy() { return busy; }
     private boolean valid(int session) { return !closed && busy && generation == session; }
 
+    private void clearCaptureTimeout() {
+        if (captureTimeout != null) main.removeCallbacks(captureTimeout);
+        captureTimeout = null;
+    }
+
     private void stopCapture() {
+        clearCaptureTimeout();
         capture++;
         if (recognizer != null) {
             recognizer.cancel(); recognizer.destroy(); recognizer = null;
@@ -90,7 +97,7 @@ final class PersonalAssistant {
         this.localSetting = localSetting;
         this.face = face; this.status = status; this.result = result;
         busy = true; silenceCount = 0; microphoneRetries = 0;
-        hadAnswer = false; awaitingFollowup = false;
+        hadAnswer = false; awaitingFollowup = false; lastAnswerWasKnowledge = false;
         startCapture(generation);
     }
 
@@ -104,7 +111,31 @@ final class PersonalAssistant {
         if (!busy || closed) return;
         remember("tool", message);
         hadAnswer = true;
+        lastAnswerWasKnowledge = false;
         speakThenListen(generation, message);
+    }
+
+    private void handleSilence(int session) {
+        if (!valid(session)) return;
+        stopCapture();
+        if (awaitingFollowup) {
+            endWith("Sprachsitzung beendet.");
+        } else if (hadAnswer) {
+            awaitingFollowup = true;
+            speakThenListen(session, lastAnswerWasKnowledge
+                    ? "Gibt es sonst noch etwas, was du wissen möchtest?"
+                    : "Kann ich dir sonst noch irgendwie helfen?");
+        } else if (++silenceCount >= (knowledgeAllowed ? 2 : 3)) {
+            endWith("Sprachsitzung beendet.");
+        } else {
+            speakThenListen(session, knowledgeAllowed
+                    ? "Ich habe dich nicht verstanden. Bitte wiederhole deine Frage."
+                    : "Ich habe dich nicht verstanden. Bitte wiederhole dein Ziel.");
+        }
+    }
+
+    static boolean isCancelCommand(String text) {
+        return speechWords(text).matches("(?:(?:bitte )?(?:abbruch|abbrechen|abbrechen bitte|stopp|stop|beenden|gespräch beenden|assistent beenden|abbrechen danke)|danke das war alles|nein(?: danke)?|das war alles|nichts mehr)");
     }
 
     private void endWith(String message) {
@@ -179,7 +210,7 @@ final class PersonalAssistant {
 
     static boolean isInterruption(String heard, String spoken) {
         String words = speechWords(heard);
-        if (!words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
+        if (!isCancelCommand(words) && !words.matches("(moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
             return false;
         // Reject words that are also in the current TTS output.
         return !(" " + speechWords(spoken) + " ").contains(" " + words + " ");
@@ -209,7 +240,8 @@ final class PersonalAssistant {
                 private boolean handle(Bundle b) {
                     if (!current() || !isInterruption(first(b), spoken)) return false;
                     android.util.Log.i("VisionHUD", "Assistant voice interruption");
-                    interruptSpeech();
+                    if (isCancelCommand(first(b))) endWith("Abgebrochen.");
+                    else interruptSpeech();
                     return true;
                 }
                 @Override public void onReadyForSpeech(Bundle p) {}
@@ -270,25 +302,40 @@ final class PersonalAssistant {
                     : SpeechRecognizer.createSpeechRecognizer(context);
             android.util.Log.i("VisionHUD", "Assistant STT start local=" + localRecognition);
             recognizer.setRecognitionListener(new RecognitionListener() {
-                private boolean speechStarted;
+                private String latestPartial = "";
                 private boolean current() { return valid(session) && token == capture; }
+
+                private void armSilenceTimeout() {
+                    clearCaptureTimeout();
+                    captureTimeout = () -> {
+                        if (!current()) return;
+                        captureTimeout = null;
+                        if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
+                        else handleSilence(session);
+                    };
+                    main.postDelayed(captureTimeout, INPUT_SILENCE_MS);
+                }
                 @Override public void onReadyForSpeech(Bundle p) {
                     if (current()) {
                         face.setState("listening");
                         status.setText("Ich höre zu …");
                         android.util.Log.i("VisionHUD", "Assistant STT ready");
+                        if (hadAnswer || awaitingFollowup) armSilenceTimeout();
                     }
                 }
                 @Override public void onBeginningOfSpeech() {
                     if (current()) {
-                        speechStarted = true;
+                        clearCaptureTimeout();
                         android.util.Log.i("VisionHUD", "Assistant STT speech started");
                     }
                 }
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {
-                    if (current()) { face.setState("thinking"); status.setText("Ich werte deine Aussage aus …"); }
+                    if (current()) {
+                        face.setState("thinking"); status.setText("Ich werte deine Aussage aus …");
+                        if (captureTimeout == null) armSilenceTimeout();
+                    }
                 }
                 @Override public void onError(int error) {
                     if (!current()) return;
@@ -302,54 +349,48 @@ final class PersonalAssistant {
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (knowledgeAllowed && hadAnswer
-                                && (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT || !speechStarted)) {
-                            if (awaitingFollowup) {
-                                endWith("Sprachsitzung beendet.");
-                            } else {
-                                awaitingFollowup = true;
-                                speakThenListen(session, "Gibt es noch etwas?");
-                            }
-                            return;
-                        }
-                        if (knowledgeAllowed && awaitingFollowup) {
-                            endWith("Sprachsitzung beendet.");
-                            return;
-                        }
-                        if (++silenceCount >= (knowledgeAllowed ? 2 : 3)) {
-                            endWith(knowledgeAllowed ? "Sprachsitzung beendet." :
-                                    "Sprachsitzung pausiert. Mikrofon erneut antippen oder Ziel eingeben."); return;
-                        }
-                        speakThenListen(session, knowledgeAllowed
-                                ? "Ich habe dich nicht verstanden. Bitte wiederhole deine Frage."
-                                : "Ich habe dich nicht verstanden. Bitte wiederhole dein Ziel.");
+                        if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
+                        else handleSilence(session);
                     } else {
                         endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein.");
                     }
                 }
                 @Override public void onPartialResults(Bundle b) {
-                    if (current() && !first(b).isEmpty()) {
-                        speechStarted = true;
-                        status.setText(first(b));
+                    if (!current()) return;
+                    String partial = first(b);
+                    if (!partial.isEmpty() && partial.length() <= 1000) {
+                        status.setText(partial);
+                        if (!partial.equals(latestPartial) || captureTimeout == null) {
+                            latestPartial = partial;
+                            armSilenceTimeout();
+                        }
                     }
                 }
                 @Override public void onResults(Bundle b) {
                     if (!current()) return;
                     String heard = first(b);
-                    if (heard.isEmpty() || heard.length() > 1000) { onError(SpeechRecognizer.ERROR_NO_MATCH); return; }
+                    if (heard.isEmpty()) heard = latestPartial;
+                    if (heard.isEmpty() || heard.length() > 1000) {
+                        handleSilence(session);
+                        return;
+                    }
+                    handleTranscript(heard);
+                }
+                private void handleTranscript(String heard) {
+                    if (!current()) return;
                     stopCapture();
                     awaitingFollowup = false;
+                    hadAnswer = false;
+                    lastAnswerWasKnowledge = false;
                     microphoneRetries = 0;
+                    if (isCancelCommand(heard)) {
+                        endWith("Abgebrochen.");
+                        return;
+                    }
                     android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
                     if (localSetting != null) {
                         String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
-                        if (normalized.equals("abbrechen") || normalized.equals("stopp")
-                                || normalized.equals("beenden") || normalized.equals("danke das war alles")
-                                || normalized.matches("nein(,? danke)?|das war alles|nichts mehr")) {
-                            endWith("Abgebrochen.");
-                            return;
-                        }
                         if (normalized.matches("(hi|hey|hallo|servus|guten morgen|guten tag|guten abend)")) {
                             silenceCount = 0;
                             remember("user", heard);
@@ -405,6 +446,7 @@ final class PersonalAssistant {
                                             break;
                                         }
                                         hadAnswer = true;
+                                        lastAnswerWasKnowledge = true;
                                         speakThenListen(session, reply.message);
                                         break;
                                     case CLARIFY:
@@ -434,6 +476,8 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
             if (localRecognition) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {

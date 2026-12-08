@@ -58,6 +58,9 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS = "visionhud_preferences";
     private static final String BRIGHTNESS = "max_brightness";
     private static final String ALWAYS_MIRROR = "always_mirror";
+    private static final String DND_OPT_IN = "dnd_opt_in";
+    private boolean dndApplied;
+    private boolean dndPromptShowing;
     private static final int REQUEST_LOCATION = 100;
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
@@ -499,6 +502,12 @@ public class MainActivity extends AppCompatActivity {
             wakeTransientErrors = 0;
         });
         content.addView(enableWake, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.CheckBox enableDnd = new android.widget.CheckBox(this);
+        enableDnd.setText("Nicht stören während der App-Nutzung");
+        enableDnd.setTextColor(Color.WHITE);
+        enableDnd.setChecked(prefs.getBoolean(DND_OPT_IN, false));
+        enableDnd.setOnCheckedChangeListener((button, checked) -> setDndPreference(checked));
+        content.addView(enableDnd, new LinearLayout.LayoutParams(-1, -2));
         content.addView(label("Lokale Wake-Erkennung im Vordergrund ohne Zeitlimit. Diese Testversion lauscht nur im sicher geparkten Stand; bei Bewegung oder fehlendem GPS stoppt sie. Mikrofon aus beim Verlassen der App.", 12, 0xffc1cbd9, "sans-serif"));
         String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
@@ -759,7 +768,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean canTestWake() {
-        return resumed && canChangeMode() && !isRouteOverview() && !isFinishing();
+        // The map overview is a visual mode, not a movement exemption.
+        return resumed && canChangeMode() && !isFinishing();
     }
 
     private void stopWakeRecognition() {
@@ -1414,14 +1424,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void updateNavigationBar() {
-        boolean moving = false;
-        if (resumed && stage == HUD && latestFix != null && latestFix.hasSpeed()) {
-            long age = (SystemClock.elapsedRealtimeNanos()
-                    - latestFix.getElapsedRealtimeNanos()) / 1000000L;
-            float speed = latestFix.getSpeed();
-            moving = age >= 0 && age < FIX_TIMEOUT_MS && Float.isFinite(speed) && speed > 0f;
-        }
-        setNavigationBarHidden(moving);
+        setNavigationBarHidden(resumed && stage == HUD);
     }
 
     private void setNavigationBarHidden(boolean hidden) {
@@ -1432,9 +1435,9 @@ public class MainActivity extends AppCompatActivity {
         controller.setSystemBarsBehavior(
                 androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         if (hidden) {
-            controller.hide(WindowInsetsCompat.Type.navigationBars());
+            controller.hide(WindowInsetsCompat.Type.systemBars());
         } else {
-            controller.show(WindowInsetsCompat.Type.navigationBars());
+            controller.show(WindowInsetsCompat.Type.systemBars());
         }
         navigationBarHidden = hidden;
     }
@@ -1769,9 +1772,76 @@ public class MainActivity extends AppCompatActivity {
         else showUnavailable("Standortfreigabe fehlt");
     }
 
+    private android.app.NotificationManager notificationManager() {
+        return (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+    }
+
+    private void maybeAskDndPreference() {
+        if (prefs.contains(DND_OPT_IN) || dndPromptShowing || isFinishing()) return;
+        dndPromptShowing = true;
+        new AlertDialog.Builder(this)
+                .setTitle("Nicht stören")
+                .setMessage("Soll VisionHUD während der App-Nutzung den Nicht-stören-Modus aktivieren? Deine Android-Ausnahmen für wichtige Benachrichtigungen gelten weiter. Du kannst diese Einstellung jederzeit im Modusmenü ändern.")
+                .setPositiveButton("Ja", (d, w) -> setDndPreference(true))
+                .setNegativeButton("Nein", (d, w) -> setDndPreference(false))
+                .setOnDismissListener(d -> dndPromptShowing = false)
+                .show();
+    }
+
+    private void setDndPreference(boolean enabled) {
+        prefs.edit().putBoolean(DND_OPT_IN, enabled).apply();
+        if (!enabled) {
+            releaseDnd();
+            return;
+        }
+        android.app.NotificationManager manager = notificationManager();
+        if (manager == null) return;
+        if (!manager.isNotificationPolicyAccessGranted()) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "Bitte erlaube den Nicht-stören-Zugriff in den Android-Einstellungen.", Toast.LENGTH_LONG).show();
+            }
+        } else applyDnd();
+    }
+
+    private void applyDnd() {
+        if (!resumed || dndApplied || !prefs.getBoolean(DND_OPT_IN, false)) return;
+        android.app.NotificationManager manager = notificationManager();
+        if (manager == null || !manager.isNotificationPolicyAccessGranted()) return;
+        // Never replace a stricter or already active user mode.
+        if (manager.getCurrentInterruptionFilter() != android.app.NotificationManager.INTERRUPTION_FILTER_ALL) return;
+        try {
+            manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY);
+            dndApplied = true;
+        } catch (RuntimeException e) {
+            android.util.Log.w("VisionHUD", "DND activation failed", e);
+        }
+    }
+
+    private void releaseDnd() {
+        if (!dndApplied) return;
+        android.app.NotificationManager manager = notificationManager();
+        if (manager != null && manager.isNotificationPolicyAccessGranted()) {
+            try {
+                // Android 15+ releases only VisionHUD's own implicit rule.
+                // On older versions avoid overriding a different user-selected filter.
+                if (android.os.Build.VERSION.SDK_INT >= 35
+                        || manager.getCurrentInterruptionFilter() == android.app.NotificationManager.INTERRUPTION_FILTER_PRIORITY)
+                    manager.setInterruptionFilter(android.app.NotificationManager.INTERRUPTION_FILTER_ALL);
+            } catch (RuntimeException e) {
+                android.util.Log.w("VisionHUD", "DND release failed", e);
+                return;
+            }
+        }
+        dndApplied = false;
+    }
+
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        applyDnd();
+        maybeAskDndPreference();
         if (stage == SEARCH_DESTINATION && pendingMicrophoneRequest != null
                 && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED) {
@@ -1785,6 +1855,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        releaseDnd();
         finishDestinationAssistant(false);
         stopWakeTest();
         if (assistant != null) assistant.cancel();
@@ -1833,6 +1904,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        releaseDnd();
         stopWakeTest();
         if (assistant != null) assistant.close();
         if (dialog != null) dialog.dismiss();

@@ -609,7 +609,7 @@ public class MainActivity extends AppCompatActivity {
             if (assistant.isBusy() || destinationAssistantHide != null) return;
             new AlertDialog.Builder(this)
                     .setTitle("Spracheingabe")
-                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Die Zielauswertung erfolgt lokal auf dem Gerät mit Gemma. Es wird kein KI-API-Key benötigt. Nur das Suchziel wird an HERE gesendet. Keine automatische Zielfestlegung.")
+                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Der erkannte Zieltext wird direkt gesucht. Es wird kein KI-API-Key benötigt. Der Zieltext wird an HERE gesendet. Keine automatische Zielfestlegung.")
                     .setNegativeButton("Abbrechen", null)
                     .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()
@@ -1798,7 +1798,7 @@ public class MainActivity extends AppCompatActivity {
         if (manager == null) return;
         if (!manager.isNotificationPolicyAccessGranted()) {
             try {
-                startActivity(new Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+                startActivity(new android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
             } catch (RuntimeException e) {
                 Toast.makeText(this, "Bitte erlaube den Nicht-stören-Zugriff in den Android-Einstellungen.", Toast.LENGTH_LONG).show();
             }

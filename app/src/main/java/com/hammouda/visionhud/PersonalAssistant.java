@@ -134,6 +134,10 @@ final class PersonalAssistant {
         }
     }
 
+    static boolean isHowAreYou(String text) {
+        return speechWords(text).matches("(?:(?:hi|hey|hallo|servus) )?(?:wie geht es dir|wie gehts dir|wie geht s dir|wie geht es ihnen|wie geht es dir heute|wie gehts dir heute|wie geht s dir heute|wie geht es dir denn|alles gut bei dir|wie fühlst du dich)");
+    }
+
     static boolean isCancelCommand(String text) {
         return speechWords(text).matches("(?:(?:bitte )?(?:abbruch|abbrechen|abbrechen bitte|stopp|stop|beenden|gespräch beenden|assistent beenden|abbrechen danke)|danke das war alles|nein(?: danke)?|das war alles|nichts mehr)");
     }
@@ -393,6 +397,15 @@ final class PersonalAssistant {
                     }
                     android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
                     face.setState("thinking"); status.setText("Verstanden: " + heard);
+                    if (knowledgeAllowed && isHowAreYou(heard)) {
+                        silenceCount = 0;
+                        remember("user", heard);
+                        String answer = "Danke der Nachfrage! Ich bin bereit und helfe dir gerne weiter.";
+                        remember("assistant", answer);
+                        hadAnswer = true;
+                        speakThenListen(session, answer);
+                        return;
+                    }
                     if (localSetting != null) {
                         String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
                         if (normalized.matches("(hi|hey|hallo|servus|guten morgen|guten tag|guten abend)")) {

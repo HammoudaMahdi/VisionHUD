@@ -83,6 +83,8 @@ public class MainActivity extends AppCompatActivity {
     private android.speech.SpeechRecognizer wakeRecognizer;
     private LinearLayout wakeAssistantPanel;
     private AssistantFaceView wakeAssistantFace;
+    private LinearLayout gpsWaitingPanel;
+    private boolean receivedGpsFix;
     private TextView wakeAssistantStatus;
     private Runnable wakeHandoff;
     private Runnable wakeTestTimeout;
@@ -157,6 +159,8 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             latestFix = new Location(location);
+            receivedGpsFix = true;
+            updateGpsWaitingPanel();
             boolean zero = location.getSpeed() == 0f;
             if (zero) {
                 long fix = location.getElapsedRealtimeNanos() / 1000000L;
@@ -230,6 +234,21 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
         });
+        gpsWaitingPanel = new LinearLayout(this);
+        gpsWaitingPanel.setOrientation(LinearLayout.VERTICAL);
+        gpsWaitingPanel.setGravity(Gravity.CENTER);
+        gpsWaitingPanel.setBackgroundColor(Color.BLACK);
+        gpsWaitingPanel.setVisibility(View.GONE);
+        AssistantFaceView waitingFace = new AssistantFaceView(this);
+        waitingFace.setOnClickListener(null);
+        waitingFace.setClickable(false);
+        waitingFace.setContentDescription("Assistent wartet auf GPS");
+        waitingFace.setState("waiting");
+        gpsWaitingPanel.addView(waitingFace, new LinearLayout.LayoutParams(dp(140), dp(120)));
+        TextView waitingText = label("Warte auf GPS-Signal …", 15, 0xffc7d2df, "sans-serif");
+        waitingText.setGravity(Gravity.CENTER);
+        gpsWaitingPanel.addView(waitingText, new LinearLayout.LayoutParams(-1, -2));
+        ((FrameLayout) mapPanel).addView(gpsWaitingPanel, new FrameLayout.LayoutParams(-1, -1));
         wakeAssistantPanel = new LinearLayout(this);
         wakeAssistantPanel.setOrientation(LinearLayout.VERTICAL);
         wakeAssistantPanel.setGravity(Gravity.CENTER);
@@ -274,6 +293,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
+        receivedGpsFix = false;
         cameraDistanceMeters = 650.0;
         wakeOptIn = false;
         wakePermissionAsked = false;
@@ -434,12 +454,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showCustomDialog(LinearLayout content) {
+        dialog = createStyledDialog(content, false);
+        showStyledDialog(dialog);
+    }
+
+    private AlertDialog createStyledDialog(LinearLayout content, boolean cancelable) {
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(false);
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
-        dialog = new AlertDialog.Builder(this).setView(scroll).setCancelable(false).create();
-        dialog.show();
-        Window window = dialog.getWindow();
+        return new AlertDialog.Builder(this).setView(scroll).setCancelable(cancelable).create();
+    }
+
+    private void showStyledDialog(AlertDialog popup) {
+        popup.show();
+        Window window = popup.getWindow();
         if (window != null) {
             window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
@@ -607,11 +635,19 @@ public class MainActivity extends AppCompatActivity {
         Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
         addAction(voiceActions, "Mikrofon · Ziel sprechen", false, () -> {
             if (assistant.isBusy() || destinationAssistantHide != null) return;
-            new AlertDialog.Builder(this)
-                    .setTitle("Spracheingabe")
-                    .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Der erkannte Zieltext wird direkt gesucht. Es wird kein KI-API-Key benötigt. Der Zieltext wird an HERE gesendet. Keine automatische Zielfestlegung.")
-                    .setNegativeButton("Abbrechen", null)
-                    .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
+            LinearLayout consent = newDialogContent("PERSONAL ASSISTANT", "Spracheingabe",
+                    "Sprich einfach den Namen einer Stadt, eines Ortes oder eine Adresse.\n\n"
+                    + "Android kann für die Spracherkennung einen Online-Dienst verwenden. Der erkannte Zieltext wird an HERE gesendet. Du bestätigst das Ziel selbst.");
+            LinearLayout consentActions = new LinearLayout(this);
+            consentActions.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams consentParams = new LinearLayout.LayoutParams(-1, -2);
+            consentParams.topMargin = dp(20);
+            consent.addView(consentActions, consentParams);
+            AlertDialog consentPopup = createStyledDialog(consent, true);
+            addAction(consentActions, "Abbrechen", false, consentPopup::dismiss);
+            addAction(consentActions, "Sprechen", true, () -> {
+                consentPopup.dismiss();
+                requestMicrophone(() -> {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()
                                 || destinationAssistantHide != null) return;
                         destinationAssistantHide = hideDestinationAssistant;
@@ -631,7 +667,9 @@ public class MainActivity extends AppCompatActivity {
                                 searchDestinations(query, results, assistant::continueAfterSearch);
                             }, false, () -> finishDestinationAssistant(true), null);
                         });
-                    })).show();
+                });
+            });
+            showStyledDialog(consentPopup);
         });
         addAction(actions, "Suchen", true, () -> {
             finishDestinationAssistant(true);
@@ -788,6 +826,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void hideWakePanel() {
+        if (wakeAssistantFace != null) wakeAssistantFace.resetExitAnimation();
         if (wakeAssistantPanel != null) wakeAssistantPanel.setVisibility(View.GONE);
         if (wakeAssistantStatus != null) wakeAssistantStatus.setText("");
     }
@@ -926,6 +965,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void showWakeAssistantTest() {
         if (!canTestWake() || wakePanelVisible()) return;
+        wakeAssistantFace.resetExitAnimation();
         wakeAssistantPanel.setScaleX(mirrored ? -1f : 1f);
         wakeAssistantPanel.setVisibility(View.VISIBLE);
         wakeAssistantStatus.setText("");
@@ -1006,8 +1046,15 @@ public class MainActivity extends AppCompatActivity {
             }
             assistant.continueAfterSearch("Ich habe " + query + " als Ziel verstanden. Im Standtest wird keine Route geändert.");
         }, true, () -> {
-            hideWakePanel();
-            playAssistantSound(this::scheduleWakeRetry);
+            if (!canTestWake()) {
+                hideWakePanel();
+                return;
+            }
+            wakeAssistantStatus.setText("");
+            wakeAssistantFace.animateExit(() -> {
+                hideWakePanel();
+                playAssistantSound(this::scheduleWakeRetry);
+            });
         }, this::handleParkedAssistantSetting);
     }
 
@@ -1442,8 +1489,20 @@ public class MainActivity extends AppCompatActivity {
         navigationBarHidden = hidden;
     }
 
+    private void updateGpsWaitingPanel() {
+        if (gpsWaitingPanel == null) return;
+        // Passive placeholder only; no microphone or assistant commands without a valid stationary fix.
+        boolean show = resumed && stage == HUD && mode != SPEED && wakeOptIn
+                && listening && !receivedGpsFix && latestFix == null
+                && !isRouteOverview() && route == null && locationManager != null
+                && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
+        gpsWaitingPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) gpsWaitingPanel.bringToFront();
+    }
+
     private void updateHudChrome() {
         updateNavigationBar();
+        updateGpsWaitingPanel();
         boolean inHud = stage == HUD;
         if (isRouteOverview()) {
             brandHeader.setVisibility(View.GONE);
@@ -1617,6 +1676,7 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             listening = true;
+            updateGpsWaitingPanel();
         } catch (SecurityException | IllegalArgumentException e) {
             showUnavailable("GPS nicht verfügbar");
         }
@@ -1779,13 +1839,18 @@ public class MainActivity extends AppCompatActivity {
     private void maybeAskDndPreference() {
         if (prefs.contains(DND_OPT_IN) || dndPromptShowing || isFinishing()) return;
         dndPromptShowing = true;
-        new AlertDialog.Builder(this)
-                .setTitle("Nicht stören")
-                .setMessage("Soll VisionHUD während der App-Nutzung den Nicht-stören-Modus aktivieren? Deine Android-Ausnahmen für wichtige Benachrichtigungen gelten weiter. Du kannst diese Einstellung jederzeit im Modusmenü ändern.")
-                .setPositiveButton("Ja", (d, w) -> setDndPreference(true))
-                .setNegativeButton("Nein", (d, w) -> setDndPreference(false))
-                .setOnDismissListener(d -> dndPromptShowing = false)
-                .show();
+        LinearLayout content = newDialogContent("SYSTEM / KONFIGURATION", "Nicht stören",
+                "Soll VisionHUD während der App-Nutzung den Nicht-stören-Modus aktivieren? Deine Android-Ausnahmen gelten weiter. Du kannst die Einstellung im Modusmenü ändern.");
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, -2);
+        row.topMargin = dp(20);
+        content.addView(actions, row);
+        AlertDialog popup = createStyledDialog(content, true);
+        popup.setOnDismissListener(d -> dndPromptShowing = false);
+        addAction(actions, "Nein", false, () -> { popup.dismiss(); setDndPreference(false); });
+        addAction(actions, "Ja", true, () -> { popup.dismiss(); setDndPreference(true); });
+        showStyledDialog(popup);
     }
 
     private void setDndPreference(boolean enabled) {
@@ -1850,11 +1915,13 @@ public class MainActivity extends AppCompatActivity {
             action.run();
         }
         updateNavigationBar();
+        updateGpsWaitingPanel();
         if (hereMap != null) hereMap.onResume();
     }
 
     @Override protected void onPause() {
         resumed = false;
+        updateGpsWaitingPanel();
         releaseDnd();
         finishDestinationAssistant(false);
         stopWakeTest();

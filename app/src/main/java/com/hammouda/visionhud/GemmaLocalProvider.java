@@ -14,9 +14,37 @@ final class GemmaLocalProvider implements AiProvider {
         this.context = context.getApplicationContext();
     }
 
-    private File modelFile() {
+    private synchronized File modelFile() throws java.io.IOException {
         File dir = context.getExternalFilesDir(null);
-        return new File(dir == null ? context.getFilesDir() : dir, MODEL_NAME);
+        File existing = new File(dir == null ? context.getFilesDir() : dir, MODEL_NAME);
+        // Keep the existing manually installed model working.
+        if (existing.isFile() && existing.length() >= 100_000_000L) return existing;
+        File target = new File(context.getFilesDir(), MODEL_NAME);
+        if (target.isFile() && target.length() >= 100_000_000L) return target;
+        // The bundled model is optional for normal development builds.
+        // This method is called by the existing inference worker, not the UI.
+        java.io.InputStream asset;
+        try {
+            asset = context.getAssets().open(MODEL_NAME);
+        } catch (java.io.FileNotFoundException missing) {
+            return existing;
+        }
+        File partial = new File(context.getFilesDir(), MODEL_NAME + ".part");
+        try (java.io.InputStream in = asset) {
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(partial)) {
+                byte[] buffer = new byte[1024 * 1024];
+                int n;
+                while ((n = in.read(buffer)) != -1) out.write(buffer, 0, n);
+                out.getFD().sync();
+            }
+            if (partial.length() < 100_000_000L)
+                throw new java.io.IOException("Bundled Gemma model is incomplete");
+            if (!partial.renameTo(target))
+                throw new java.io.IOException("Could not install bundled Gemma model");
+            return target;
+        } finally {
+            if (partial.exists()) partial.delete();
+        }
     }
 
     @Override public Reply respond(Request request) throws Exception {

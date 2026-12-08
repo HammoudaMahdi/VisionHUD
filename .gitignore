@@ -17,3 +17,6 @@
 local.properties
 
 /app/libs/*.aar
+
+# Large local model assets are packaged locally, not committed.
+/app/src/main/assets/*.task

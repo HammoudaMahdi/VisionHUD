@@ -608,9 +608,17 @@ public class MainActivity extends AppCompatActivity {
         cancelRow.setVisibility(View.GONE);
         content.addView(cancelRow);
         Runnable hideDestinationAssistant = () -> {
-            face.setVisibility(View.GONE);
             voiceStatus.setVisibility(View.GONE);
             cancelRow.setVisibility(View.GONE);
+            if (resumed && stage == SEARCH_DESTINATION && face.isShown()) {
+                face.animateExit(() -> {
+                    face.setVisibility(View.GONE);
+                    face.resetExitAnimation();
+                });
+            } else {
+                face.setVisibility(View.GONE);
+                face.resetExitAnimation();
+            }
         };
         addAction(cancelRow, "Abbrechen", false, () -> finishDestinationAssistant(true));
         android.widget.CheckBox voice = new android.widget.CheckBox(this);
@@ -651,6 +659,7 @@ public class MainActivity extends AppCompatActivity {
                         if (stage != SEARCH_DESTINATION || !resumed || isFinishing()
                                 || destinationAssistantHide != null) return;
                         destinationAssistantHide = hideDestinationAssistant;
+                        face.resetExitAnimation();
                         face.setVisibility(View.VISIBLE);
                         voiceStatus.setVisibility(View.VISIBLE);
                         voiceStatus.setText("Mikrofon wird vorbereitet …");

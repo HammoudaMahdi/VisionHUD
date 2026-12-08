@@ -70,6 +70,7 @@ public class MainActivity extends AppCompatActivity {
     private VoiceGuidanceManager voiceGuidance;
     private PersonalAssistant assistant;
     private Runnable pendingMicrophoneRequest;
+    private Runnable destinationAssistantHide;
     private static final int REQUEST_MICROPHONE = 101;
     private static final int REQUEST_WAKE_TEST = 102;
     private boolean wakeOptIn, wakePermissionAsked, wakePermissionPending;
@@ -299,6 +300,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void renderStage() {
         stopWakeTest();
+        finishDestinationAssistant(resumed && stage != HUD);
         pendingMicrophoneRequest = null;
         if (assistant != null) assistant.cancel();
         if (dialog != null) {
@@ -568,14 +570,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout cancelRow = new LinearLayout(this);
         cancelRow.setVisibility(View.GONE);
         content.addView(cancelRow);
-        addAction(cancelRow, "Abbrechen", false, () -> {
-            pendingMicrophoneRequest = null;
-            searchGeneration++;
-            assistant.cancel();
+        Runnable hideDestinationAssistant = () -> {
             face.setVisibility(View.GONE);
             voiceStatus.setVisibility(View.GONE);
             cancelRow.setVisibility(View.GONE);
-        });
+        };
+        addAction(cancelRow, "Abbrechen", false, () -> finishDestinationAssistant(true));
         android.widget.CheckBox voice = new android.widget.CheckBox(this);
         voice.setText("Sprachhinweise (Deutsch, experimentell)");
         voice.setTextColor(Color.WHITE);
@@ -597,43 +597,41 @@ public class MainActivity extends AppCompatActivity {
         });
         Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
         addAction(voiceActions, "Mikrofon · Ziel sprechen", false, () -> {
-            if (assistant.isBusy()) return;
+            if (assistant.isBusy() || destinationAssistantHide != null) return;
             new AlertDialog.Builder(this)
                     .setTitle("Spracheingabe")
                     .setMessage("Die Android-Spracherkennung kann einen Online-Dienst verwenden. Die Zielauswertung erfolgt lokal auf dem Gerät mit Gemma. Es wird kein KI-API-Key benötigt. Nur das Suchziel wird an HERE gesendet. Keine automatische Zielfestlegung.")
                     .setNegativeButton("Abbrechen", null)
                     .setPositiveButton("Sprechen", (d, w) -> requestMicrophone(() -> {
-                        if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
+                        if (stage != SEARCH_DESTINATION || !resumed || isFinishing()
+                                || destinationAssistantHide != null) return;
+                        destinationAssistantHide = hideDestinationAssistant;
                         face.setVisibility(View.VISIBLE);
                         voiceStatus.setVisibility(View.VISIBLE);
+                        voiceStatus.setText("Mikrofon wird vorbereitet …");
                         cancelRow.setVisibility(View.VISIBLE);
-                        assistant.listen(face, voiceStatus, query -> {
-                            if (stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
-                            input.setText(query);
-                            input.setSelection(input.length());
-                            searchDestinations(query, results, assistant::continueAfterSearch);
-                        }, false, () -> {
-                            searchGeneration++;
-                            face.setVisibility(View.GONE);
-                            voiceStatus.setVisibility(View.GONE);
-                            cancelRow.setVisibility(View.GONE);
-                        }, null);
+                        // Wait for the opening tone before enabling the microphone.
+                        playAssistantSoundResource(() -> {
+                            if (destinationAssistantHide != hideDestinationAssistant
+                                    || stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
+                            assistant.listen(face, voiceStatus, query -> {
+                                if (destinationAssistantHide != hideDestinationAssistant
+                                        || stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
+                                input.setText(query);
+                                input.setSelection(input.length());
+                                searchDestinations(query, results, assistant::continueAfterSearch);
+                            }, false, () -> finishDestinationAssistant(true), null);
+                        });
                     })).show();
         });
         addAction(actions, "Suchen", true, () -> {
-            assistant.cancel();
-            face.setVisibility(View.GONE);
-            voiceStatus.setVisibility(View.GONE);
-            cancelRow.setVisibility(View.GONE);
+            finishDestinationAssistant(true);
             search.run();
         });
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
         input.setOnEditorActionListener((v, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
-            assistant.cancel();
-            face.setVisibility(View.GONE);
-            voiceStatus.setVisibility(View.GONE);
-            cancelRow.setVisibility(View.GONE);
+            finishDestinationAssistant(true);
             search.run();
             return true;
         });
@@ -934,8 +932,25 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void finishDestinationAssistant(boolean playSound) {
+        Runnable hide = destinationAssistantHide;
+        if (hide == null) return;
+        destinationAssistantHide = null;
+        pendingMicrophoneRequest = null;
+        searchGeneration++;
+        assistant.cancel();
+        releaseWakePlayer();
+        hide.run();
+        if (playSound && resumed && !isFinishing()) playAssistantSoundResource(() -> {});
+    }
+
     private void playAssistantSound(Runnable next) {
         if (!canTestWake()) return;
+        playAssistantSoundResource(next);
+    }
+
+    // Same audio resource for both entry points; each caller controls its own lifecycle.
+    private void playAssistantSoundResource(Runnable next) {
         releaseWakePlayer();
         int sound = getResources().getIdentifier("assistant_wake", "raw", getPackageName());
         if (sound == 0) {
@@ -1770,6 +1785,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        finishDestinationAssistant(false);
         stopWakeTest();
         if (assistant != null) assistant.cancel();
         stopPositionAnimation(true);

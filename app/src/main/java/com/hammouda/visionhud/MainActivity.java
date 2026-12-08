@@ -83,8 +83,7 @@ public class MainActivity extends AppCompatActivity {
     private android.speech.SpeechRecognizer wakeRecognizer;
     private LinearLayout wakeAssistantPanel;
     private AssistantFaceView wakeAssistantFace;
-    private LinearLayout gpsWaitingPanel;
-    private boolean receivedGpsFix;
+    private boolean wakeInMapArea;
     private TextView wakeAssistantStatus;
     private Runnable wakeHandoff;
     private Runnable wakeTestTimeout;
@@ -159,8 +158,6 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             latestFix = new Location(location);
-            receivedGpsFix = true;
-            updateGpsWaitingPanel();
             boolean zero = location.getSpeed() == 0f;
             if (zero) {
                 long fix = location.getElapsedRealtimeNanos() / 1000000L;
@@ -234,21 +231,6 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.change_mode).setOnClickListener(v -> {
             if (canChangeMode()) beginSession();
         });
-        gpsWaitingPanel = new LinearLayout(this);
-        gpsWaitingPanel.setOrientation(LinearLayout.VERTICAL);
-        gpsWaitingPanel.setGravity(Gravity.CENTER);
-        gpsWaitingPanel.setBackgroundColor(Color.BLACK);
-        gpsWaitingPanel.setVisibility(View.GONE);
-        AssistantFaceView waitingFace = new AssistantFaceView(this);
-        waitingFace.setOnClickListener(null);
-        waitingFace.setClickable(false);
-        waitingFace.setContentDescription("Assistent wartet auf GPS");
-        waitingFace.setState("waiting");
-        gpsWaitingPanel.addView(waitingFace, new LinearLayout.LayoutParams(dp(140), dp(120)));
-        TextView waitingText = label("Warte auf GPS-Signal …", 15, 0xffc7d2df, "sans-serif");
-        waitingText.setGravity(Gravity.CENTER);
-        gpsWaitingPanel.addView(waitingText, new LinearLayout.LayoutParams(-1, -2));
-        ((FrameLayout) mapPanel).addView(gpsWaitingPanel, new FrameLayout.LayoutParams(-1, -1));
         wakeAssistantPanel = new LinearLayout(this);
         wakeAssistantPanel.setOrientation(LinearLayout.VERTICAL);
         wakeAssistantPanel.setGravity(Gravity.CENTER);
@@ -293,7 +275,6 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
-        receivedGpsFix = false;
         cameraDistanceMeters = 650.0;
         wakeOptIn = false;
         wakePermissionAsked = false;
@@ -834,9 +815,36 @@ public class MainActivity extends AppCompatActivity {
         return wakeAssistantPanel != null && wakeAssistantPanel.getVisibility() == View.VISIBLE;
     }
 
+    private void placeWakePanel(boolean inMapArea) {
+        if (wakeAssistantPanel == null) return;
+        android.view.ViewGroup target = inMapArea ? (FrameLayout) mapPanel : (LinearLayout) hud;
+        if (wakeAssistantPanel.getParent() != target) {
+            android.view.ViewParent parent = wakeAssistantPanel.getParent();
+            if (parent instanceof android.view.ViewGroup)
+                ((android.view.ViewGroup) parent).removeView(wakeAssistantPanel);
+            if (inMapArea) {
+                target.addView(wakeAssistantPanel, new FrameLayout.LayoutParams(-1, -1));
+            } else {
+                boolean landscape = getResources().getConfiguration().orientation
+                        == Configuration.ORIENTATION_LANDSCAPE;
+                target.addView(wakeAssistantPanel, target.indexOfChild(speedPanel),
+                        new LinearLayout.LayoutParams(landscape ? dp(130) : -1,
+                                landscape ? -1 : -2));
+            }
+        }
+        wakeInMapArea = inMapArea;
+        wakeAssistantPanel.setBackgroundColor(inMapArea ? Color.BLACK : Color.TRANSPARENT);
+        // mapPanel already mirrors its children, so do not mirror twice.
+        wakeAssistantPanel.setScaleX(inMapArea ? 1f : mirrored ? -1f : 1f);
+        if (inMapArea) wakeAssistantPanel.bringToFront();
+    }
+
     private void hideWakePanel() {
         if (wakeAssistantFace != null) wakeAssistantFace.resetExitAnimation();
-        if (wakeAssistantPanel != null) wakeAssistantPanel.setVisibility(View.GONE);
+        if (wakeAssistantPanel != null) {
+            wakeAssistantPanel.setVisibility(View.GONE);
+            if (wakeInMapArea) placeWakePanel(false);
+        }
         if (wakeAssistantStatus != null) wakeAssistantStatus.setText("");
     }
 
@@ -975,7 +983,9 @@ public class MainActivity extends AppCompatActivity {
     private void showWakeAssistantTest() {
         if (!canTestWake() || wakePanelVisible()) return;
         wakeAssistantFace.resetExitAnimation();
-        wakeAssistantPanel.setScaleX(mirrored ? -1f : 1f);
+        // Only a successful wake word opens the panel. During stationary
+        // initial route calculation, use the map area rather than another column.
+        placeWakePanel(mode != SPEED && route == null);
         wakeAssistantPanel.setVisibility(View.VISIBLE);
         wakeAssistantStatus.setText("");
         playAssistantSound(this::startWakeDialogue);
@@ -1076,6 +1086,19 @@ public class MainActivity extends AppCompatActivity {
         command = command.replaceAll("\\s+", " ");
         String intent = command.replaceAll("^(kannst du |könntest du |würdest du |bitte )+", "")
                 .replaceAll("(^| )bitte( |$)", " ").trim();
+        if (intent.matches("(?s).*(gps|satellit|standortsignal|standort).*")
+                && intent.matches("(?s).*(warum|wann|wie|status|signal|verfügbar|empfang|funktioniert|bereit).*")) {
+            if (latestFix == null) return "Ich warte noch auf ein gültiges GPS-Signal.";
+            return routePending ? "Das GPS-Signal ist verfügbar. Die Route wird gerade berechnet."
+                    : "Das GPS-Signal ist verfügbar.";
+        }
+        if (intent.matches("(?s).*(route|navigation|karte).*")
+                && intent.matches("(?s).*(warum|wann|status|bereit|geladen|berechnet).*")) {
+            if (mode == SPEED) return "In diesem Modus ist keine Karte aktiv.";
+            if (routePending) return "Die Route wird gerade berechnet.";
+            if (route != null) return "Die Route ist berechnet.";
+            return "Es liegt noch keine berechnete Route vor.";
+        }
         boolean zoomOut = intent.matches("(zoom|zoome|zumm|sum|zum|sume|zoomen)( (weiter|etwas|mehr))? (raus|heraus|out|aut|haut|aus)")
                 || intent.matches("(karte|die karte) (verkleinern|herauszoomen)")
                 || intent.matches("verkleinere (die )?karte|aus der karte herauszoomen|herauszoomen|rauszoomen|weiter raus|mehr karte anzeigen|größeren kartenausschnitt anzeigen");
@@ -1498,20 +1521,8 @@ public class MainActivity extends AppCompatActivity {
         navigationBarHidden = hidden;
     }
 
-    private void updateGpsWaitingPanel() {
-        if (gpsWaitingPanel == null) return;
-        // Passive placeholder only; no microphone or assistant commands without a valid stationary fix.
-        boolean show = resumed && stage == HUD && mode != SPEED && wakeOptIn
-                && listening && !receivedGpsFix && latestFix == null
-                && !isRouteOverview() && route == null && locationManager != null
-                && locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER);
-        gpsWaitingPanel.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) gpsWaitingPanel.bringToFront();
-    }
-
     private void updateHudChrome() {
         updateNavigationBar();
-        updateGpsWaitingPanel();
         boolean inHud = stage == HUD;
         if (isRouteOverview()) {
             brandHeader.setVisibility(View.GONE);
@@ -1685,8 +1696,7 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             listening = true;
-            updateGpsWaitingPanel();
-        } catch (SecurityException | IllegalArgumentException e) {
+            } catch (SecurityException | IllegalArgumentException e) {
             showUnavailable("GPS nicht verfügbar");
         }
     }
@@ -1924,13 +1934,11 @@ public class MainActivity extends AppCompatActivity {
             action.run();
         }
         updateNavigationBar();
-        updateGpsWaitingPanel();
         if (hereMap != null) hereMap.onResume();
     }
 
     @Override protected void onPause() {
         resumed = false;
-        updateGpsWaitingPanel();
         releaseDnd();
         finishDestinationAssistant(false);
         stopWakeTest();

@@ -208,9 +208,13 @@ final class PersonalAssistant {
         return text.toLowerCase(Locale.GERMAN).replaceAll("[^\\p{L}\\p{N}]+", " ").trim();
     }
 
+    private static boolean isSpokenAbort(String words) {
+        return words.matches("(?:bitte )?(?:abbruch|abbrechen|abbrechen bitte|beenden|gespräch beenden|assistent beenden)");
+    }
+
     static boolean isInterruption(String heard, String spoken) {
         String words = speechWords(heard);
-        if (!isCancelCommand(words) && !words.matches("(moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
+        if (!isSpokenAbort(words) && !words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
             return false;
         // Reject words that are also in the current TTS output.
         return !(" " + speechWords(spoken) + " ").contains(" " + words + " ");
@@ -240,7 +244,7 @@ final class PersonalAssistant {
                 private boolean handle(Bundle b) {
                     if (!current() || !isInterruption(first(b), spoken)) return false;
                     android.util.Log.i("VisionHUD", "Assistant voice interruption");
-                    if (isCancelCommand(first(b))) endWith("Abgebrochen.");
+                    if (isSpokenAbort(speechWords(first(b)))) endWith("Abgebrochen.");
                     else interruptSpeech();
                     return true;
                 }

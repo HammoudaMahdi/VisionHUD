@@ -67,7 +67,7 @@ final class GemmaLocalProvider implements AiProvider {
         if (query.toLowerCase(java.util.Locale.GERMAN).matches(
                 "(?:bitte )?(?:abbruch|abbrechen|stopp|stop|beenden|nein danke|das war alles)"))
             return new Reply(Action.CANCEL, "", "Abgebrochen.");
-        query = query.replaceFirst("(?iu)^(?:bitte\\s+)?(?:navigiere\\s+(?:mich\\s+)?(?:nach|zu|zum|zur)|fahr(?:e)?\\s+mich\\s+(?:nach|zu|zum|zur)|suche\\s+(?:(?:das\\s+ziel|die\\s+adresse)\\s+)?|ich\\s+möchte\\s+nach|nach)\\s*", "").trim();
+        query = query.replaceFirst("(?iu)^(?:bitte\\s+)?(?:navigiere\\s+(?:mich\\s+)?(?:nach|zu|zum|zur)|fahr(?:e)?\\s+mich\\s+(?:nach|zu|zum|zur)|suche\\s+(?:(?:das\\s+ziel|die\\s+adresse)\\s+)?|ich\\s+möchte\\s+nach|nach)\\s+", "").trim();
         if (query.length() < 3 || query.length() > 250 || query.matches("(?s).*[\\p{Cntrl}].*")
                 || !query.matches("(?s).*[\\p{L}\\p{N}].*"))
             return new Reply(Action.CLARIFY, "", "Nenne einfach eine Stadt, einen Ort oder eine Adresse.");

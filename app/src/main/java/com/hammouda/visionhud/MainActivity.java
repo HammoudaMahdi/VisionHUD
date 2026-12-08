@@ -84,6 +84,7 @@ public class MainActivity extends AppCompatActivity {
     private LinearLayout wakeAssistantPanel;
     private AssistantFaceView wakeAssistantFace;
     private boolean wakeInMapArea;
+    private String lastWakeStartupState = "";
     private TextView wakeAssistantStatus;
     private Runnable wakeHandoff;
     private Runnable wakeTestTimeout;
@@ -784,13 +785,27 @@ public class MainActivity extends AppCompatActivity {
         prepareWakeAssistant();
     }
 
+    private void logWakeStartupState(String state) {
+        if (state.equals(lastWakeStartupState)) return;
+        lastWakeStartupState = state;
+        android.util.Log.i("VisionHUD", "Wake startup: " + state);
+    }
+
     private void prepareWakeAssistant() {
-        if (stage != HUD || !resumed || !wakeOptIn || isFinishing()
-                || requestingPermission || dndPromptShowing || !hasFineLocation()) return;
+        if (stage != HUD || !resumed || isFinishing()) return;
+        if (!wakeOptIn) {
+            logWakeStartupState("disabled for this session");
+            return;
+        }
+        if (requestingPermission || dndPromptShowing || !hasFineLocation()) {
+            logWakeStartupState("waiting for permission or dialog");
+            return;
+        }
         // Prepare the permission as soon as the HUD opens, without opening the
         // microphone before fresh stationary GPS fixes confirm the test is safe.
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED) {
+            logWakeStartupState("waiting for microphone permission");
             if (!wakePermissionAsked && !wakePermissionPending) {
                 wakePermissionAsked = true;
                 wakePermissionPending = true;
@@ -799,7 +814,12 @@ public class MainActivity extends AppCompatActivity {
             }
             return;
         }
-        if (canTestWake() && !wakePanelVisible() && wakeRecognizer == null
+        if (!canTestWake()) {
+            logWakeStartupState("waiting for confirmed stationary GPS fixes");
+            return;
+        }
+        logWakeStartupState("stationary; wake recognition eligible");
+        if (!wakePanelVisible() && wakeRecognizer == null
                 && wakeHandoff == null && wakeRetry == null && wakePlayer == null)
             startWakeTest();
     }
@@ -1190,6 +1210,7 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 mapSceneReady = true;
+                prepareWakeAssistant();
                 showDestinationMarker(map);
                 container.setVisibility(View.VISIBLE);
                 if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
@@ -1877,7 +1898,10 @@ public class MainActivity extends AppCompatActivity {
         row.topMargin = dp(20);
         content.addView(actions, row);
         AlertDialog popup = createStyledDialog(content, true);
-        popup.setOnDismissListener(d -> dndPromptShowing = false);
+        popup.setOnDismissListener(d -> {
+            dndPromptShowing = false;
+            handler.post(this::prepareWakeAssistant);
+        });
         addAction(actions, "Nein", false, () -> { popup.dismiss(); setDndPreference(false); });
         addAction(actions, "Ja", true, () -> { popup.dismiss(); setDndPreference(true); });
         showStyledDialog(popup);

@@ -520,6 +520,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void selectOrientation(boolean landscape) {
+        prefs.edit().putBoolean("last_landscape", landscape).apply();
         stage = HUD;
         setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -996,6 +997,7 @@ public class MainActivity extends AppCompatActivity {
         if (key != null) {
             if (prefs.contains("saved_" + key + "_lat") && initializeHere()) {
                 selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
+                selectOrientation(prefs.getBoolean("last_landscape", false));
             } else {
                 results.removeAllViews();
                 results.addView(label("Adresse nicht verfügbar. Bitte in den Einstellungen festlegen.", 14, Color.WHITE, "sans-serif"));
@@ -1602,6 +1604,22 @@ public class MainActivity extends AppCompatActivity {
         return "Die geschätzte Restfahrzeit beträgt ungefähr " + minutes + " Minuten.";
     }
 
+    private TextView detailManeuver, detailRemaining;
+
+    private void updateDetailPreview() {
+        if (detailManeuver == null || detailRemaining == null) return;
+        boolean visible = stage == HUD && mode != SPEED && !cleanMap() && route != null && !isRouteOverview();
+        detailManeuver.setVisibility(visible ? View.VISIBLE : View.GONE);
+        detailRemaining.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) return;
+        double fraction = routePending || offRoute || voiceGuidance == null ? Double.NaN : voiceGuidance.remainingFraction(latestFix);
+        detailManeuver.setText(Double.isFinite(fraction) ? voiceGuidance.nextManeuverPreview(latestFix) : "Manöver · GPS wird geprüft");
+        if (!Double.isFinite(fraction)) { detailRemaining.setText("Reststrecke und Ankunft · GPS wird geprüft"); return; }
+        long minutes = Math.max(0, Math.round(route.getDuration().getSeconds() * fraction / 60.0));
+        String eta = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(new java.util.Date(System.currentTimeMillis() + minutes * 60000L));
+        detailRemaining.setText(String.format(java.util.Locale.GERMANY, "≈ %d min  ·  %.1f km  ·  %s", minutes, route.getLengthInMeters() * fraction / 1000.0, eta));
+    }
+
     private void renderMapPreview() {
         FrameLayout container = findViewById(R.id.map_container);
         TextView message = findViewById(R.id.map_message);
@@ -1622,6 +1640,16 @@ public class MainActivity extends AppCompatActivity {
             MapView map = new MapView(this, options);
             hereMap = map;
             container.addView(map, new FrameLayout.LayoutParams(-1, -1));
+            detailManeuver = label("", 17, Color.WHITE, "sans-serif-medium");
+            detailRemaining = label("", 15, Color.WHITE, "sans-serif-medium");
+            for (TextView bar : new TextView[]{detailManeuver, detailRemaining}) {
+                bar.setPadding(dp(12), dp(8), dp(12), dp(8));
+                bar.setBackground(panel(0xee142539, 10, 0xff40556e));
+                bar.setVisibility(View.GONE);
+                FrameLayout.LayoutParams overlay = new FrameLayout.LayoutParams(-1, -2, bar == detailManeuver ? Gravity.TOP : Gravity.BOTTOM);
+                overlay.setMargins(dp(6), dp(6), dp(6), dp(6));
+                container.addView(bar, overlay);
+            }
             map.onCreate(null);
             if (resumed) map.onResume();
             map.setOnTouchListener((v, event) -> true);
@@ -2016,6 +2044,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateHudChrome() {
         updateNavigationBar();
+        updateDetailPreview();
         boolean inHud = stage == HUD;
         if (isRouteOverview()) {
             brandHeader.setVisibility(View.GONE);
@@ -2042,7 +2071,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         lastChromeStopped = inHud ? stopped : null;
-        boolean summaryVisible = inHud && mode != SPEED && route != null && (stopped || !cleanMap());
+        boolean summaryVisible = inHud && mode != SPEED && route != null && stopped && cleanMap();
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
@@ -2085,6 +2114,9 @@ public class MainActivity extends AppCompatActivity {
         FrameLayout container = findViewById(R.id.map_container);
         hereMap.onDestroy();
         container.removeView(hereMap);
+        if (detailManeuver != null) container.removeView(detailManeuver);
+        if (detailRemaining != null) container.removeView(detailRemaining);
+        detailManeuver = detailRemaining = null;
         hereMap = null;
     }
 

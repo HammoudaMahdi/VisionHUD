@@ -70,7 +70,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
             ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6,
-            ASK_SPEED_LIMIT = 7;
+            ASK_SPEED_LIMIT = 7, CHOOSE_MAP_STYLE = 8;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
@@ -354,6 +354,9 @@ public class MainActivity extends AppCompatActivity {
                 ask("Querformat", "Möchtest du für das volle VisionHUD-Erlebnis das Querformat aktivieren?",
                         () -> selectOrientation(true), () -> selectOrientation(false));
                 break;
+            case CHOOSE_MAP_STYLE:
+                showMapStylePicker();
+                break;
             case SEARCH_DESTINATION:
                 showDestinationPrompt();
                 break;
@@ -530,25 +533,6 @@ public class MainActivity extends AppCompatActivity {
         enableDnd.setOnCheckedChangeListener((button, checked) -> setDndPreference(checked));
         content.addView(enableDnd, new LinearLayout.LayoutParams(-1, -2));
         content.addView(label("Lokale Wake-Erkennung im Vordergrund ohne Zeitlimit. Diese Testversion lauscht nur im sicher geparkten Stand; bei Bewegung oder fehlendem GPS stoppt sie. Mikrofon aus beim Verlassen der App.", 12, 0xffc1cbd9, "sans-serif"));
-        content.addView(label("Kartendarstellung", 16, Color.WHITE, "sans-serif-medium"));
-        android.widget.RadioGroup mapStyles = new android.widget.RadioGroup(this);
-        mapStyles.setOrientation(LinearLayout.VERTICAL);
-        android.widget.RadioButton cleanStyle = new android.widget.RadioButton(this);
-        cleanStyle.setId(View.generateViewId());
-        cleanStyle.setText("Clean – reduzierte Karte");
-        cleanStyle.setTextColor(Color.WHITE);
-        android.widget.RadioButton detailStyle = new android.widget.RadioButton(this);
-        detailStyle.setId(View.generateViewId());
-        detailStyle.setText("Detail – mehr Karteninformationen");
-        detailStyle.setTextColor(Color.WHITE);
-        mapStyles.addView(cleanStyle, new android.widget.RadioGroup.LayoutParams(-1, -2));
-        mapStyles.addView(detailStyle, new android.widget.RadioGroup.LayoutParams(-1, -2));
-        mapStyles.check(cleanMap() ? cleanStyle.getId() : detailStyle.getId());
-        mapStyles.setOnCheckedChangeListener((group, id) ->
-                prefs.edit().putBoolean(MAP_DETAIL_MODE, id == detailStyle.getId()).apply());
-        content.addView(mapStyles, new LinearLayout.LayoutParams(-1, -2));
-        content.addView(label("Gilt für beide Kartenmodi. Zusätzliche Routendetails werden nur im Stand angezeigt.",
-                12, 0xffc1cbd9, "sans-serif"));
         String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
@@ -583,11 +567,36 @@ public class MainActivity extends AppCompatActivity {
                 tile.setOnClickListener(v -> {
                     mode = choice;
                     standaloneSpeedLimit = false;
-                    stage = mode == SPEED ? ASK_SPEED_LIMIT : SEARCH_DESTINATION;
+                    stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
                     renderStage();
                 });
             }
         }
+        showCustomDialog(content);
+    }
+
+    private void showMapStylePicker() {
+        LinearLayout content = newDialogContent("DISPLAY / KARTE", "Kartendarstellung",
+                "Wähle Clean oder Detail. Live-Verkehr bleibt in beiden Varianten sichtbar.");
+        for (boolean detail : new boolean[]{false, true}) {
+            android.widget.Button button = new android.widget.Button(this);
+            button.setAllCaps(false);
+            button.setText((detail != cleanMap() ? "✓  " : "") +
+                    (detail ? "Detail – mehr Straßen und Verkehrsmeldungen" : "Clean – reduzierte Karte und kräftige Route"));
+            button.setTextColor(Color.WHITE);
+            button.setBackground(panel(0xff202d3d, 9, 0xff52647a));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            p.topMargin = dp(12);
+            content.addView(button, p);
+            button.setOnClickListener(v -> {
+                prefs.edit().putBoolean(MAP_DETAIL_MODE, detail).apply();
+                stage = SEARCH_DESTINATION;
+                renderStage();
+            });
+        }
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        addAction(actions, "Zurück", false, () -> { stage = CHOOSE_MODE; renderStage(); });
         showCustomDialog(content);
     }
 
@@ -1279,6 +1288,15 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 mapSceneReady = true;
+                try {
+                    java.util.Map<String, String> traffic = new java.util.HashMap<>();
+                    traffic.put(MapFeatures.TRAFFIC_FLOW, MapFeatureModes.TRAFFIC_FLOW_WITH_FREE_FLOW);
+                    if (!cleanMap()) traffic.put(MapFeatures.TRAFFIC_INCIDENTS, MapFeatureModes.DEFAULT);
+                    map.getMapScene().enableFeatures(traffic);
+                } catch (RuntimeException e) {
+                    android.util.Log.w("VisionHUD", "Traffic layer unavailable", e);
+                    Toast.makeText(this, "Live-Verkehr derzeit nicht verfügbar", Toast.LENGTH_SHORT).show();
+                }
                 prepareWakeAssistant();
                 showDestinationMarker(map);
                 container.setVisibility(View.VISIBLE);
@@ -1385,6 +1403,9 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     route = routes.get(0);
+                    for (Route candidate : routes) {
+                        if (candidate.getDuration().compareTo(route.getDuration()) < 0) route = candidate;
+                    }
                     routeVertices = route.getGeometry().vertices;
                     offRoute = false;
                     offRouteSamples = 0;
@@ -1658,6 +1679,13 @@ public class MainActivity extends AppCompatActivity {
         int max = combined ? (stopped ? 42 : 52) : (stopped ? 100 : 120);
         speedValue.setAutoSizeTextTypeUniformWithConfiguration(
                 combined ? 20 : 42, max, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+        if (mode == MAP_SPEED) {
+            speedLimitLabel.setVisibility(cleanMap() ? View.GONE : View.VISIBLE);
+            speedStatus.setVisibility(cleanMap() && latestFix != null ? View.GONE : View.VISIBLE);
+        } else {
+            speedLimitLabel.setVisibility(View.VISIBLE);
+            speedStatus.setVisibility(View.VISIBLE);
+        }
     }
 
     private void destroyMap() {

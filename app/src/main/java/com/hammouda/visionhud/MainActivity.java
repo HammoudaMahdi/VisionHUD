@@ -59,6 +59,11 @@ public class MainActivity extends AppCompatActivity {
     private static final String BRIGHTNESS = "max_brightness";
     private static final String ALWAYS_MIRROR = "always_mirror";
     private static final String DND_OPT_IN = "dnd_opt_in";
+    private static final String MAP_DETAIL_MODE = "map_detail_mode";
+
+    private boolean cleanMap() {
+        return !prefs.getBoolean(MAP_DETAIL_MODE, false);
+    }
     private boolean dndApplied;
     private boolean dndPromptShowing;
     private static final int REQUEST_LOCATION = 100;
@@ -525,6 +530,25 @@ public class MainActivity extends AppCompatActivity {
         enableDnd.setOnCheckedChangeListener((button, checked) -> setDndPreference(checked));
         content.addView(enableDnd, new LinearLayout.LayoutParams(-1, -2));
         content.addView(label("Lokale Wake-Erkennung im Vordergrund ohne Zeitlimit. Diese Testversion lauscht nur im sicher geparkten Stand; bei Bewegung oder fehlendem GPS stoppt sie. Mikrofon aus beim Verlassen der App.", 12, 0xffc1cbd9, "sans-serif"));
+        content.addView(label("Kartendarstellung", 16, Color.WHITE, "sans-serif-medium"));
+        android.widget.RadioGroup mapStyles = new android.widget.RadioGroup(this);
+        mapStyles.setOrientation(LinearLayout.VERTICAL);
+        android.widget.RadioButton cleanStyle = new android.widget.RadioButton(this);
+        cleanStyle.setId(View.generateViewId());
+        cleanStyle.setText("Clean – reduzierte Karte");
+        cleanStyle.setTextColor(Color.WHITE);
+        android.widget.RadioButton detailStyle = new android.widget.RadioButton(this);
+        detailStyle.setId(View.generateViewId());
+        detailStyle.setText("Detail – mehr Karteninformationen");
+        detailStyle.setTextColor(Color.WHITE);
+        mapStyles.addView(cleanStyle, new android.widget.RadioGroup.LayoutParams(-1, -2));
+        mapStyles.addView(detailStyle, new android.widget.RadioGroup.LayoutParams(-1, -2));
+        mapStyles.check(cleanMap() ? cleanStyle.getId() : detailStyle.getId());
+        mapStyles.setOnCheckedChangeListener((group, id) ->
+                prefs.edit().putBoolean(MAP_DETAIL_MODE, id == detailStyle.getId()).apply());
+        content.addView(mapStyles, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(label("Gilt für beide Kartenmodi. Zusätzliche Routendetails werden nur im Stand angezeigt.",
+                12, 0xffc1cbd9, "sans-serif"));
         String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
         String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
                 "Zielsuche und GPS-Geschwindigkeit",
@@ -1248,7 +1272,7 @@ public class MainActivity extends AppCompatActivity {
             map.onCreate(null);
             if (resumed) map.onResume();
             map.setOnTouchListener((v, event) -> true);
-            map.getMapScene().loadScene(MapScheme.NORMAL_NIGHT, error -> {
+            map.getMapScene().loadScene(cleanMap() ? MapScheme.LITE_NIGHT : MapScheme.NORMAL_NIGHT, error -> {
                 if (isDestroyed() || hereMap != map || stage != HUD) return;
                 if (error != null) {
                     message.setText("Karte konnte nicht geladen werden: " + error.name());
@@ -1415,8 +1439,8 @@ public class MainActivity extends AppCompatActivity {
         try {
             MapPolyline line = new MapPolyline(result.getGeometry(),
                     new MapPolyline.SolidRepresentation(
-                            new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 8),
-                            com.here.sdk.core.Color.valueOf(0.23f, 0.55f, 1f, 1f), LineCap.ROUND));
+                            new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, cleanMap() ? 11 : 9),
+                            com.here.sdk.core.Color.valueOf(0.21f, 0.73f, 1f, 1f), LineCap.ROUND));
             map.getMapScene().addMapPolyline(line);
             if (routeLine != null) map.getMapScene().removeMapPolyline(routeLine);
             routeLine = line;
@@ -1571,8 +1595,16 @@ public class MainActivity extends AppCompatActivity {
             long minutes = Math.max(1L, (route.getDuration().getSeconds() + 59L) / 60L);
             String duration = minutes >= 60
                     ? (minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
-            routeSummary.setText(String.format(java.util.Locale.GERMANY,
-                    "Route: %s  ·  %.1f km", duration, route.getLengthInMeters() / 1000.0));
+            String summary = String.format(java.util.Locale.GERMANY,
+                    cleanMap() ? "%s  ·  %.1f km" : "Gesamtroute: %s  ·  %.1f km",
+                    duration, route.getLengthInMeters() / 1000.0);
+            if (!cleanMap() && destinationName != null && !destinationName.isEmpty()) {
+                summary = destinationName + "\n" + summary;
+            }
+            routeSummary.setTextSize(cleanMap() ? 16 : 18);
+            routeSummary.setMaxLines(cleanMap() ? 1 : 2);
+            routeSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            routeSummary.setText(summary);
         }
         updateHudChrome();
     }
@@ -1613,8 +1645,7 @@ public class MainActivity extends AppCompatActivity {
             speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
         }
         boolean stopped = latestFix != null && latestFix.getSpeed() == 0f;
-        boolean summaryVisible = inHud && mode != SPEED && route != null
-                && latestFix != null && latestFix.getSpeed() * 3.6f <= 1f;
+        boolean summaryVisible = inHud && mode != SPEED && route != null && canChangeMode();
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);

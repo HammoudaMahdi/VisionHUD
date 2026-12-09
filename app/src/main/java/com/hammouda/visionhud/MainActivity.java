@@ -61,6 +61,10 @@ public class MainActivity extends AppCompatActivity {
     private static final String DND_OPT_IN = "dnd_opt_in";
     private static final String MAP_DETAIL_MODE = "map_detail_mode";
 
+    private final java.util.List<Place> parkedResults = new java.util.ArrayList<>();
+    private int parkedResultPage;
+    private int parkedSearchGeneration;
+
     private boolean cleanMap() {
         return !prefs.getBoolean(MAP_DETAIL_MODE, false);
     }
@@ -603,6 +607,27 @@ public class MainActivity extends AppCompatActivity {
     private void showDestinationPrompt() {
         LinearLayout content = newDialogContent("NAVIGATION",
                 "Wohin?", "Adresse oder Ort eingeben. Start: aktueller GPS-Standort.");
+        content.addView(label("Meine Orte", 16, Color.WHITE, "sans-serif-medium"));
+        for (String key : new String[]{"home", "work"}) {
+            String title = key.equals("home") ? "Zuhause" : "Arbeit";
+            LinearLayout row = new LinearLayout(this);
+            content.addView(label(title + ": " + prefs.getString("saved_" + key + "_name", "Nicht festgelegt"),
+                    13, 0xffc7d2df, "sans-serif"));
+            content.addView(row);
+            addAction(row, title, true, () -> {
+                if (!prefs.contains("saved_" + key + "_lat")) {
+                    Toast.makeText(this, "Adresse suchen und als " + title + " speichern.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                if (!initializeHere()) return;
+                selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", title));
+            });
+            addAction(row, "Löschen", false, () -> {
+                prefs.edit().remove("saved_" + key + "_lat").remove("saved_" + key + "_lon")
+                        .remove("saved_" + key + "_name").apply();
+                renderStage();
+            });
+        }
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -736,6 +761,36 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private GeoCoordinates savedCoordinates(String key) {
+        return new GeoCoordinates(
+                Double.longBitsToDouble(prefs.getLong("saved_" + key + "_lat", 0)),
+                Double.longBitsToDouble(prefs.getLong("saved_" + key + "_lon", 0)));
+    }
+
+    private void savePlace(String key, Place place) {
+        GeoCoordinates coordinates = place.getGeoCoordinates();
+        if (coordinates == null) return;
+        prefs.edit().putLong("saved_" + key + "_lat", Double.doubleToRawLongBits(coordinates.latitude))
+                .putLong("saved_" + key + "_lon", Double.doubleToRawLongBits(coordinates.longitude))
+                .putString("saved_" + key + "_name", place.getAddress().addressText).apply();
+        Toast.makeText(this, "Adresse gespeichert", Toast.LENGTH_SHORT).show();
+        renderStage();
+    }
+
+    private void selectInitialDestination(GeoCoordinates coordinates, String name) {
+        searchGeneration++;
+        destination = coordinates;
+        destinationName = name;
+        route = null;
+        resetNavigationTracking();
+        routeGeneration++;
+        speedLimitProvider.clear();
+        routeAttempted = false;
+        routePending = false;
+        stage = ASK_ORIENTATION;
+        renderStage();
+    }
+
     private void searchDestinations(String query, LinearLayout results) {
         searchDestinations(query, results, null);
     }
@@ -771,7 +826,7 @@ public class MainActivity extends AppCompatActivity {
             for (Place place : places) {
                 if (place.getGeoCoordinates() == null) continue;
                 validPlaces++;
-                TextView item = label(place.getTitle() + "\n" + place.getAddress().addressText,
+                TextView item = label(validPlaces + ". " + place.getTitle() + "\n" + place.getAddress().addressText,
                         16, Color.WHITE, "sans-serif");
                 item.setPadding(dp(12), dp(12), dp(12), dp(12));
                 item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
@@ -780,19 +835,11 @@ public class MainActivity extends AppCompatActivity {
                 params.topMargin = dp(8);
                 results.addView(item, params);
                 item.setFocusable(true);
-                item.setOnClickListener(v -> {
-                    searchGeneration++;
-                    destination = place.getGeoCoordinates();
-                    destinationName = place.getTitle();
-                    route = null;
-                    resetNavigationTracking();
-                    routeGeneration++;
-                    speedLimitProvider.clear();
-                    routeAttempted = false;
-                    routePending = false;
-                    stage = ASK_ORIENTATION;
-                    renderStage();
-                });
+                item.setOnClickListener(v -> selectInitialDestination(place.getGeoCoordinates(), place.getTitle()));
+                LinearLayout save = new LinearLayout(this);
+                results.addView(save);
+                addAction(save, "Als Zuhause", false, () -> savePlace("home", place));
+                addAction(save, "Als Arbeit", false, () -> savePlace("work", place));
             }
             if (feedback != null) feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel." : "Wähle einen Treffer aus oder nenne ein anderes Ziel.");
         });
@@ -914,6 +961,8 @@ public class MainActivity extends AppCompatActivity {
             if (wakeInMapArea) placeWakePanel(false);
         }
         if (wakeAssistantStatus != null) wakeAssistantStatus.setText("");
+        parkedResults.clear();
+        parkedSearchGeneration++;
     }
 
     private void stopWakeTest() {
@@ -1144,7 +1193,7 @@ public class MainActivity extends AppCompatActivity {
                 stopWakeTest();
                 return;
             }
-            assistant.continueAfterSearch("Ich habe " + query + " als Ziel verstanden. Im Standtest wird keine Route geändert.");
+            searchParkedDestinations(query);
         }, true, () -> {
             if (!canTestWake()) {
                 hideWakePanel();
@@ -1186,6 +1235,65 @@ public class MainActivity extends AppCompatActivity {
 
     // Only explicit, allowlisted commands may change a setting. No model output
     // executes Android intents or changes navigation automatically.
+    private String parkedResultsPage() {
+        StringBuilder text = new StringBuilder("Welches Ziel soll ich auswählen? ");
+        for (int i = parkedResultPage; i < Math.min(parkedResultPage + 3, parkedResults.size()); i++) {
+            Place place = parkedResults.get(i);
+            text.append(i + 1).append(". ").append(place.getTitle()).append(", ")
+                    .append(place.getAddress().addressText).append(". ");
+        }
+        if (parkedResultPage + 3 < parkedResults.size()) text.append("Sage weiter für weitere Ziele.");
+        return text.toString();
+    }
+
+    private void searchParkedDestinations(String query) {
+        if (!canTestWake() || !wakePanelVisible() || mode == SPEED || !initializeHere()) {
+            assistant.continueAfterSearch("Die Zielsuche ist in diesem Modus nicht verfügbar.");
+            return;
+        }
+        parkedResults.clear();
+        parkedResultPage = 0;
+        int request = ++parkedSearchGeneration;
+        SearchOptions options = new SearchOptions();
+        options.languageCode = LanguageCode.DE_DE;
+        options.maxItems = 6;
+        GeoCoordinates origin = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
+        searchEngine.searchByText(new TextQuery(query, new TextQuery.Area(origin)), options, (error, places) -> {
+            if (request != parkedSearchGeneration || !canTestWake() || !wakePanelVisible()
+                    || !assistant.isBusy()) return;
+            if (error == null && places != null) {
+                for (Place place : places) if (place.getGeoCoordinates() != null) parkedResults.add(place);
+            }
+            assistant.continueAfterSearch(parkedResults.isEmpty()
+                    ? "Keine Ziele gefunden. Bitte nenne ein anderes Ziel." : parkedResultsPage());
+        });
+    }
+
+    private boolean selectParkedDestination(GeoCoordinates coordinates, String name) {
+        if (!canTestWake() || mode == SPEED || !initializeHere()) return false;
+        routeGeneration++;
+        destination = coordinates;
+        destinationName = name;
+        route = null;
+        routePending = false;
+        routeAttempted = false;
+        resetNavigationTracking();
+        speedLimitProvider.clear();
+        if (voiceGuidance != null) voiceGuidance.clearRoute();
+        if (hereMap != null && mapSceneReady) {
+            if (routeLine != null) hereMap.getMapScene().removeMapPolyline(routeLine);
+            routeLine = null;
+            if (destinationMarker != null) hereMap.getMapScene().removeMapMarker(destinationMarker);
+            destinationMarker = null;
+            showDestinationMarker(hereMap);
+        }
+        parkedResults.clear();
+        parkedSearchGeneration++;
+        updateRouteSummary();
+        requestRouteIfReady();
+        return true;
+    }
+
     private String handleParkedAssistantSetting(String transcript) {
         if (!canTestWake() || !wakePanelVisible()) return null;
         String command = transcript.toLowerCase(java.util.Locale.GERMAN)
@@ -1193,6 +1301,38 @@ public class MainActivity extends AppCompatActivity {
         command = command.replaceAll("\\s+", " ");
         String intent = command.replaceAll("^(kannst du |könntest du |würdest du |bitte )+", "")
                 .replaceAll("(^| )bitte( |$)", " ").trim();
+        String saved = intent.matches(".*(nach hause|nach zuhause|nach haus|zu mir nach hause).*") ? "home"
+                : intent.matches(".*(zur arbeit|zum arbeitsplatz|ins büro).*") ? "work" : null;
+        if (saved != null && intent.matches(".*(fahr|bring|navigier|möchte|will|route).*")) {
+            if (!prefs.contains("saved_" + saved + "_lat")) return "Diese Adresse ist noch nicht gespeichert.";
+            String name = saved.equals("home") ? "Zuhause" : "Arbeit";
+            return selectParkedDestination(savedCoordinates(saved), name)
+                    ? "Ich berechne die Route " + (saved.equals("home") ? "nach Hause." : "zur Arbeit.")
+                    : "Die Route kann im Moment nicht geändert werden.";
+        }
+        if (!parkedResults.isEmpty()) {
+            if (intent.matches("weiter|nach unten|.*scroll.*(unten|weiter).*")) {
+                if (parkedResultPage + 3 < parkedResults.size()) parkedResultPage += 3;
+                return parkedResultsPage();
+            }
+            if (intent.matches("zurück|nach oben|.*scroll.*(oben|zurück).*")) {
+                parkedResultPage = Math.max(0, parkedResultPage - 3);
+                return parkedResultsPage();
+            }
+            java.util.regex.Matcher number = java.util.regex.Pattern.compile(
+                    "(?:nimm |wähle |nehme )?(?:nummer |ziel )?(1|2|3|4|5|6|eins|ein|zwei|drei|vier|fünf|sechs)").matcher(intent);
+            if (number.matches()) {
+                String value = number.group(1);
+                int index = value.matches("[1-6]") ? Integer.parseInt(value) :
+                        java.util.Arrays.asList("ein", "zwei", "drei", "vier", "fünf", "sechs").indexOf(value) + 1;
+                if (value.equals("eins")) index = 1;
+                if (index < 1 || index > parkedResults.size()) return "Diese Nummer gibt es nicht.";
+                Place place = parkedResults.get(index - 1);
+                String title = place.getTitle();
+                return selectParkedDestination(place.getGeoCoordinates(), title)
+                        ? "Ich berechne die Route zu " + title + "." : "Die Route kann gerade nicht geändert werden.";
+            }
+        }
         if (intent.matches("(?s).*(gps|satellit|standortsignal|standort).*")
                 && intent.matches("(?s).*(warum|wann|wie|status|signal|verfügbar|empfang|funktioniert|bereit).*")) {
             if (latestFix == null) return "Ich warte noch auf ein gültiges GPS-Signal.";

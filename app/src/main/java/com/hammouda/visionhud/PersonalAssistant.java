@@ -198,7 +198,7 @@ final class PersonalAssistant {
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String value) {
                 if (id.equals(value)) main.post(() -> {
-                    if (valid(session) && utterance == token && knowledgeAllowed)
+                    if (valid(session) && utterance == token)
                         startInterruptionCapture(session, token, spokenText(message));
                 });
             }
@@ -224,7 +224,7 @@ final class PersonalAssistant {
     }
 
     private boolean interruptionActive(int session, int token) {
-        return knowledgeAllowed && valid(session) && utterance == token
+        return valid(session) && utterance == token
                 && speechFallback != null;
     }
 
@@ -276,7 +276,15 @@ final class PersonalAssistant {
                     if (!current() || !isInterruption(first(b), spoken)) return false;
                     android.util.Log.i("VisionHUD", "Assistant voice interruption");
                     if (isSpokenAbort(speechWords(first(b)))) endWith("Abgebrochen.");
-                    else interruptSpeech();
+                    else if (interruptionTerminal && !speechWords(first(b)).matches("stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich")) {
+                        String heard = first(b);
+                        interruptSpeech();
+                        if (!knowledgeAllowed && result != null) {
+                            final int currentSession = generation;
+                            // Cancel the scheduled capture before dispatching the completed search command.
+                            main.postDelayed(() -> { if (valid(currentSession)) { stopCapture(); result.accept(heard); } }, 180);
+                        }
+                    } else interruptSpeech();
                     return true;
                 }
                 @Override public void onReadyForSpeech(Bundle p) {}
@@ -316,7 +324,7 @@ final class PersonalAssistant {
     }
 
     void interruptSpeech() {
-        if (!knowledgeAllowed || !busy || speechFallback == null) return;
+        if (!busy || speechFallback == null) return;
         utterance++;
         main.removeCallbacks(speechFallback);
         speechFallback = null;

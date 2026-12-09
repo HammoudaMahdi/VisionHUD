@@ -292,7 +292,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void beginSession() {
         cameraDistanceMeters = 650.0;
-        wakeOptIn = false;
+        wakeOptIn = prefs.getBoolean("wake_enabled", false);
         wakePermissionAsked = false;
         wakePermissionPending = false;
         wakeTransientErrors = 0;
@@ -313,7 +313,7 @@ public class MainActivity extends AppCompatActivity {
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
-        else stage = mirrored ? CHOOSE_MODE : ASK_SESSION_MIRROR;
+        else stage = CHOOSE_MODE;
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         renderStage();
     }
@@ -518,64 +518,106 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showModePicker() {
-        LinearLayout content = newDialogContent("DISPLAY / INHALTE",
-                "Dein VisionHUD", "Wähle die Informationen für diese Sitzung.");
-        android.widget.CheckBox enableWake = new android.widget.CheckBox(this);
-        enableWake.setText("Hey BMW während der App-Nutzung aktivieren");
-        enableWake.setTextColor(Color.WHITE);
-        enableWake.setChecked(wakeOptIn);
-        enableWake.setOnCheckedChangeListener((button, checked) -> {
-            wakeOptIn = checked;
-            wakePermissionAsked = false;
-            wakeTransientErrors = 0;
-        });
-        content.addView(enableWake, new LinearLayout.LayoutParams(-1, -2));
-        android.widget.CheckBox enableDnd = new android.widget.CheckBox(this);
-        enableDnd.setText("Nicht stören während der App-Nutzung");
-        enableDnd.setTextColor(Color.WHITE);
-        enableDnd.setChecked(prefs.getBoolean(DND_OPT_IN, false));
-        enableDnd.setOnCheckedChangeListener((button, checked) -> setDndPreference(checked));
-        content.addView(enableDnd, new LinearLayout.LayoutParams(-1, -2));
-        content.addView(label("Lokale Wake-Erkennung im Vordergrund ohne Zeitlimit. Diese Testversion lauscht nur im sicher geparkten Stand; bei Bewegung oder fehlendem GPS stoppt sie. Mikrofon aus beim Verlassen der App.", 12, 0xffc1cbd9, "sans-serif"));
-        String[] titles = {"Karte", "Karte + Geschwindigkeit", "Geschwindigkeit", "OBD-II"};
-        String[] subtitles = {"Ziel suchen und auf der Karte ansehen",
-                "Zielsuche und GPS-Geschwindigkeit",
-                "GPS-basierte Geschwindigkeitsanzeige",
-                "Wird demnächst verfügbar sein"};
-        String[] numbers = {"01", "02", "03", "04"};
-        for (int i = 0; i < titles.length; i++) {
-            final int choice = i;
-            LinearLayout tile = new LinearLayout(this);
-            tile.setOrientation(LinearLayout.HORIZONTAL);
-            tile.setGravity(Gravity.CENTER_VERTICAL);
-            tile.setPadding(dp(14), dp(10), dp(14), dp(10));
-            tile.setMinimumHeight(dp(58));
-            tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                    panel(0xff202d3d, 10, 0xff3d5168), null));
-            LinearLayout.LayoutParams tileParams = new LinearLayout.LayoutParams(-1, -2);
-            tileParams.topMargin = dp(9);
-            content.addView(tile, tileParams);
-            TextView index = label(numbers[i], 14, 0xff8fc7ff, "sans-serif-medium");
-            tile.addView(index, new LinearLayout.LayoutParams(dp(40), -2));
-            LinearLayout textGroup = new LinearLayout(this);
-            textGroup.setOrientation(LinearLayout.VERTICAL);
-            tile.addView(textGroup, new LinearLayout.LayoutParams(0, -2, 1f));
-            textGroup.addView(label(titles[i], 17, Color.WHITE, "sans-serif-medium"));
-            textGroup.addView(label(subtitles[i], 12, 0xffc1cbd9, "sans-serif"));
-            if (i == 3) {
-                tile.setAlpha(0.42f);
-                tile.setEnabled(false);
-            } else {
-                tile.addView(label("›", 24, 0xff8fc7ff, "sans-serif"));
-                tile.setFocusable(true);
-                tile.setOnClickListener(v -> {
-                    mode = choice;
-                    standaloneSpeedLimit = false;
-                    stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
-                    renderStage();
-                });
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), dp(16), dp(16), dp(16));
+        content.setBackgroundColor(0xff090d13);
+        content.addView(label("VisionHUD", 28, Color.WHITE, "sans-serif-medium"));
+        content.addView(label("Anzeigemodus auswählen", 15, 0xffc7d2df, "sans-serif"));
+        String[] titles = {"Nur Karte", "Karte + Geschwindigkeit", "Nur Geschwindigkeit", "OBD-spezifisch"};
+        for (int row = 0; row < 2; row++) {
+            LinearLayout tiles = new LinearLayout(this);
+            content.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
+            for (int col = 0; col < 2; col++) {
+                final int choice = row * 2 + col;
+                LinearLayout tile = new LinearLayout(this);
+                tile.setOrientation(LinearLayout.VERTICAL);
+                tile.setPadding(dp(10), dp(10), dp(10), dp(10));
+                tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
+                        panel(0xff151d28, 12, 0xff354250), null));
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+                p.setMargins(dp(4), dp(8), dp(4), 0);
+                tiles.addView(tile, p);
+                TextView title = label(titles[choice], 15, Color.WHITE, "sans-serif-medium");
+                title.setMinHeight(dp(44));
+                tile.addView(title);
+                View preview = new View(this) {
+                    final android.graphics.Paint paint = new android.graphics.Paint(3);
+                    @Override protected void onDraw(android.graphics.Canvas c) {
+                        super.onDraw(c);
+                        c.save();
+                        c.scale(getWidth()/160f, getHeight()/100f);
+                        c.drawColor(0xff0b111a);
+                        if (choice < 2) {
+                            paint.setColor(0xff354250); paint.setStrokeWidth(7);
+                            c.drawLine(0,20,100,75,paint); c.drawLine(20,100,90,0,paint);
+                            c.drawLine(0,75,100,40,paint);
+                            paint.setColor(0xff36a4ff); paint.setStrokeWidth(5);
+                            c.drawLine(30,100,45,55,paint); c.drawLine(45,55,80,20,paint);
+                        }
+                        if (choice == 1 || choice == 2) {
+                            float x = choice == 1 ? 126 : 100;
+                            paint.setColor(Color.WHITE); paint.setTextSize(choice == 1 ? 30 : 48);
+                            paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+                            c.drawText("72",x,62,paint); paint.setTextSize(11);
+                            c.drawText("km/h",x,78,paint);
+                            if (choice == 2) {
+                                paint.setColor(0xffe94a4a); c.drawCircle(30,48,20,paint);
+                                paint.setColor(Color.WHITE); c.drawCircle(30,48,15,paint);
+                                paint.setColor(Color.BLACK); paint.setTextSize(15); c.drawText("80",30,53,paint);
+                            }
+                        }
+                        if (choice == 3) {
+                            paint.setColor(0xff687686); paint.setTextSize(15);
+                            paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+                            c.drawText("OBD-II",80,48,paint); c.drawText("In Entwicklung",80,70,paint);
+                        }
+                        c.restore();
+                    }
+                };
+                tile.addView(preview, new LinearLayout.LayoutParams(-1, dp(96)));
+                if (choice == 3) { tile.setAlpha(.45f); tile.setEnabled(false); }
+                else {
+                    tile.setFocusable(true);
+                    tile.setOnClickListener(v -> {
+                        mode = choice;
+                        standaloneSpeedLimit = false;
+                        stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
+                        renderStage();
+                    });
+                }
             }
         }
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        addAction(actions, "Einstellungen", false, this::showHomeSettings);
+        showCustomDialog(content);
+        if (dialog.getWindow() != null) dialog.getWindow().setLayout(-1, -1);
+    }
+
+    private void showHomeSettings() {
+        if (dialog != null) dialog.dismiss();
+        LinearLayout content = newDialogContent("SYSTEM", "Einstellungen", "VisionHUD personalisieren");
+        String[] keys = {BRIGHTNESS, ALWAYS_MIRROR, MAP_DETAIL_MODE, VOICE_GUIDANCE, "wake_enabled", DND_OPT_IN};
+        String[] names = {"Maximale Helligkeit", "HUD-Spiegelung", "Detaillierte Karte", "Sprachhinweise", "Hey BMW im Stand", "Nicht stören"};
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            android.widget.CheckBox check = new android.widget.CheckBox(this);
+            check.setText(names[i]); check.setTextColor(Color.WHITE);
+            check.setChecked(prefs.getBoolean(key, key.equals(VOICE_GUIDANCE)));
+            check.setOnCheckedChangeListener((b, enabled) -> {
+                if (key.equals(DND_OPT_IN)) setDndPreference(enabled);
+                else prefs.edit().putBoolean(key, enabled).apply();
+                if (key.equals(BRIGHTNESS)) applyBrightness();
+                if (key.equals(ALWAYS_MIRROR)) mirrored = enabled;
+                if (key.equals(VOICE_GUIDANCE)) voiceGuidance.setEnabled(enabled);
+                if (key.equals("wake_enabled")) wakeOptIn = enabled;
+            });
+            content.addView(check);
+        }
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        addAction(actions, "Zurück", true, this::renderStage);
         showCustomDialog(content);
     }
 

@@ -112,7 +112,18 @@ public class MainActivity extends AppCompatActivity {
     private Location warmFix;
     private final LocationListener warmListener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
-            if (location.hasAccuracy() && location.getAccuracy() > 0) warmFix = new Location(location);
+            if (!location.hasAccuracy() || location.getAccuracy() <= 0) return;
+            if (warmFix == null || SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos() > 5000000000L
+                    || location.getAccuracy() <= warmFix.getAccuracy() + 5) warmFix = new Location(location);
+            if (stage == HUD && latestFix == null && location.getAccuracy() <= 35) {
+                latestFix = new Location(location);
+                lastZeroFix = -1;
+                zeroSamples = 0;
+                requestRouteIfReady();
+                followPosition();
+                handler.removeCallbacks(expireFix);
+                handler.postDelayed(expireFix, FIX_TIMEOUT_MS);
+            }
         }
         @Override public void onProviderEnabled(String provider) {}
         @Override public void onProviderDisabled(String provider) {}
@@ -124,6 +135,9 @@ public class MainActivity extends AppCompatActivity {
         if (!hasFineLocation() || locationManager == null) return;
         try {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, warmListener, Looper.getMainLooper());
+            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, warmListener, Looper.getMainLooper());
+            }
             Location cached = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
             if (cached != null && (warmFix == null || cached.getElapsedRealtimeNanos() > warmFix.getElapsedRealtimeNanos())) warmFix = cached;
         } catch (SecurityException | IllegalArgumentException ignored) {}
@@ -997,7 +1011,7 @@ public class MainActivity extends AppCompatActivity {
         if (key != null) {
             if (prefs.contains("saved_" + key + "_lat") && initializeHere()) {
                 selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
-                selectOrientation(prefs.getBoolean("last_landscape", false));
+                selectOrientation(true);
             } else {
                 results.removeAllViews();
                 results.addView(label("Adresse nicht verfügbar. Bitte in den Einstellungen festlegen.", 14, Color.WHITE, "sans-serif"));
@@ -2482,6 +2496,10 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         resumed = true;
         warmLocation();
+        if (!hasFineLocation() && !requestingPermission && !prefs.getBoolean("startup_location_asked", false)) {
+            prefs.edit().putBoolean("startup_location_asked", true).apply();
+            requestSpeedAccess();
+        }
         applyDnd();
         maybeAskDndPreference();
         if (stage == SEARCH_DESTINATION && pendingMicrophoneRequest != null

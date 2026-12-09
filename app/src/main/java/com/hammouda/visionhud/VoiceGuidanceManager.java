@@ -67,9 +67,10 @@ final class VoiceGuidanceManager {
         final double at;
         final String text;
         final boolean arrival;
+        final String action;
         int phase;
-        Instruction(double at, String text, boolean arrival) {
-            this.at = at; this.text = text; this.arrival = arrival;
+        Instruction(double at, String text, boolean arrival, String action) {
+            this.at = at; this.text = text; this.arrival = arrival; this.action = action;
         }
     }
 
@@ -102,7 +103,7 @@ final class VoiceGuidanceManager {
                     int index = maneuver.getOffset();
                     String text = maneuver.getText();
                     if (index < 0 || index >= distances.length || text == null || text.trim().isEmpty()) continue;
-                    instructions.add(new Instruction(distances[index], text.trim(), "ARRIVE".equals(action)));
+                    instructions.add(new Instruction(distances[index], text.trim(), "ARRIVE".equals(action), action));
                 }
             }
             instructions.sort((a,b) -> Double.compare(a.at,b.at));
@@ -159,6 +160,22 @@ final class VoiceGuidanceManager {
         double total = last.start + last.length;
         if (!Double.isFinite(at) || total <= 0) return Double.NaN;
         return Math.max(0, Math.min(1, (total - at) / total));
+    }
+
+    String nextManeuverPreview(Location fix) {
+        double fraction = remainingFraction(fix);
+        if (!Double.isFinite(fraction) || segments.isEmpty()) return "Manöver · GPS wird geprüft";
+        Segment last = segments.get(segments.size() - 1);
+        double at = (last.start + last.length) * (1 - fraction);
+        for (Instruction instruction : instructions) {
+            if (instruction.at < at - 5) continue;
+            String action = instruction.action;
+            String arrow = action.contains("ROUNDABOUT") ? "⟳" : action.contains("LEFT") ? "↰" : action.contains("RIGHT") ? "↱" : instruction.arrival ? "◎" : "↑";
+            double meters = Math.max(0, instruction.at - at);
+            String distance = meters >= 1000 ? String.format(Locale.GERMANY, "%.1f km", meters / 1000) : Math.round(meters / 10) * 10 + " m";
+            return arrow + "  " + distance + "\n" + instruction.text;
+        }
+        return "Ziel in der Nähe";
     }
 
     void onLocation(Location fix) {

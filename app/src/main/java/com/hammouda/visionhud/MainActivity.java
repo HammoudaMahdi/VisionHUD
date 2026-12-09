@@ -521,9 +521,12 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(16), dp(16), dp(16), dp(16));
-        content.setBackgroundColor(0xff090d13);
-        content.addView(label("VisionHUD", 28, Color.WHITE, "sans-serif-medium"));
-        content.addView(label("Anzeigemodus auswählen", 15, 0xffc7d2df, "sans-serif"));
+        content.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{0xff192b40, 0xff080d16, 0xff05080e}));
+        TextView brand = label("VISIONHUD", 12, 0xff8fc7ff, "sans-serif-medium");
+        brand.setLetterSpacing(.24f);
+        content.addView(brand);
+        content.addView(label("Dein Fahrerlebnis", 30, Color.WHITE, "sans-serif-light"));
+        content.addView(label("Anzeigemodus auswählen", 14, 0xffa4b5c9, "sans-serif"));
         String[] titles = {"Nur Karte", "Karte + Geschwindigkeit", "Nur Geschwindigkeit", "OBD-spezifisch"};
         for (int row = 0; row < 3; row++) {
             LinearLayout tiles = new LinearLayout(this);
@@ -534,13 +537,17 @@ public class MainActivity extends AppCompatActivity {
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setPadding(dp(10), dp(10), dp(10), dp(10));
-                tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
-                        panel(0xff151d28, 12, 0xff354250), null));
+                GradientDrawable surface = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                        new int[]{0xff25384e, 0xff121c2a, 0xff0d1520});
+                surface.setCornerRadius(dp(18));
+                surface.setStroke(dp(1), 0xff40556e);
+                tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33a4d5ff), surface, null));
                 LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1f);
                 p.setMargins(dp(4), dp(8), dp(4), 0);
                 tiles.addView(tile, p);
                 TextView title = label(choice == 4 ? "Einstellungen" : titles[choice], 15, Color.WHITE, "sans-serif-medium");
-                title.setMinHeight(dp(44));
+                title.setMinHeight(dp(38));
+                title.setLetterSpacing(.015f);
                 tile.addView(title);
                 View preview = new View(this) {
                     final android.graphics.Paint paint = new android.graphics.Paint(3);
@@ -548,13 +555,19 @@ public class MainActivity extends AppCompatActivity {
                         super.onDraw(c);
                         c.save();
                         c.scale(getWidth()/160f, getHeight()/100f);
-                        c.drawColor(0xff0b111a);
+                        paint.setShader(new android.graphics.LinearGradient(0,0,160,100,0xff192b40,0xff0b111a,android.graphics.Shader.TileMode.CLAMP));
+                        c.drawRoundRect(0,0,160,100,10,10,paint);
+                        paint.setShader(null);
                         if (choice < 2) {
-                            paint.setColor(0xff354250); paint.setStrokeWidth(7);
+                            paint.setColor(0xff354b61); paint.setStrokeWidth(4);
                             c.drawLine(0,20,100,75,paint); c.drawLine(20,100,90,0,paint);
                             c.drawLine(0,75,100,40,paint);
-                            paint.setColor(0xff36a4ff); paint.setStrokeWidth(5);
+                            paint.setColor(0xff53baff); paint.setStrokeWidth(5);
+                            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
                             c.drawLine(30,100,45,55,paint); c.drawLine(45,55,80,20,paint);
+                            android.graphics.Path arrow = new android.graphics.Path();
+                            arrow.moveTo(45,45); arrow.lineTo(38,62); arrow.lineTo(45,58); arrow.lineTo(52,62); arrow.close();
+                            paint.setColor(Color.WHITE); c.drawPath(arrow,paint);
                         }
                         if (choice == 1 || choice == 2) {
                             float x = choice == 1 ? 126 : 100;
@@ -582,7 +595,13 @@ public class MainActivity extends AppCompatActivity {
                     }
                 };
                 tile.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1f));
-                if (choice == 3) { tile.setAlpha(.45f); tile.setEnabled(false); }
+                TextView footer = label(choice == 3 ? "Demnächst" : choice == 4 ? "System personalisieren  ›" : "Auswählen  ›", 11, 0xff9bbfe5, "sans-serif");
+                footer.setPadding(0, dp(5), 0, 0);
+                tile.addView(footer);
+                tile.setAlpha(0f);
+                tile.setTranslationY(dp(12));
+                tile.animate().alpha(choice == 3 ? .45f : 1f).translationY(0).setStartDelay(choice * 45L).setDuration(280).start();
+                if (choice == 3) { tile.setEnabled(false); }
                 else if (choice == 4) { tile.setFocusable(true); tile.setOnClickListener(v -> showHomeSettings()); }
                 else {
                     tile.setFocusable(true);

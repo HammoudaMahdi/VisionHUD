@@ -211,8 +211,8 @@ final class PersonalAssistant {
             main.post(next);
     }
 
-    // Experimental parked-only barge-in. The second recognizer can only
-    // stop speech; its results are never sent to Gemma or used as app commands.
+    // Experimental parked-only barge-in. A recognized interruption stops TTS
+    // and restarts the normal listener. Never execute commands from this recognizer.
     private void stopInterruptionCapture() {
         if (interruptionRetry != null) main.removeCallbacks(interruptionRetry);
         interruptionRetry = null;
@@ -238,10 +238,17 @@ final class PersonalAssistant {
 
     static boolean isInterruption(String heard, String spoken) {
         String words = speechWords(heard);
-        if (!isSpokenAbort(words) && !words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)"))
-            return false;
-        // Reject words that are also in the current TTS output.
-        return !(" " + speechWords(spoken) + " ").contains(" " + words + " ");
+        if (words.isEmpty()) return false;
+        String output = " " + speechWords(spoken) + " ";
+        if (output.contains(" " + words + " ")) return false;
+        if (isSpokenAbort(words) || words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)")) return true;
+        // Also react to a new question, not only to a stop keyword.
+        // Require two distinct words not found in TTS to reduce speaker echo.
+        java.util.Set<String> novel = new java.util.HashSet<>();
+        for (String word : words.split(" ")) {
+            if (word.length() > 1 && !output.contains(" " + word + " ")) novel.add(word);
+        }
+        return novel.size() >= 2;
     }
 
     private void retryInterruption(int session, int token, String spoken) {
@@ -289,7 +296,8 @@ final class PersonalAssistant {
                     if (!current()) return;
                     interruptionTerminal = true;
                     stopInterruptionCapture();
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)
                         retryInterruption(session, token, spoken);
                     else android.util.Log.w("VisionHUD", "Voice interruption unavailable, error=" + error);
                 }
@@ -315,7 +323,9 @@ final class PersonalAssistant {
         stopInterruptionCapture();
         if (tts != null) tts.stop();
         final int session = generation;
-        main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 200);
+        face.setState("listening");
+        status.setText("Ich höre zu …");
+        main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 150);
     }
 
     private void startCapture(int session) {
@@ -460,6 +470,21 @@ final class PersonalAssistant {
                             hadAnswer = true;
                             speakThenListen(session, confirmation);
                             return;
+                        }
+                    }
+                    // Common explicit navigation phrases bypass the model. The activity
+                    // resolves the search with HERE and requires a parked result selection.
+                    if (knowledgeAllowed) {
+                        java.util.regex.Matcher destination = java.util.regex.Pattern.compile(
+                                "^(?:(?:kannst du|könntest du|bitte)\\s+)*(?:fahr(?:e)? mich|bring(?:e)? mich|navigier(?:e)? mich|navigier(?:e)?|ich (?:möchte|will)|route)\\s+(?:bitte\\s+)?(?:(?:nach|zu|zum|zur|in|ins)\\s+)?(.+?)[.!?]*$",
+                                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(heard.trim());
+                        if (destination.matches()) {
+                            String query = destination.group(1).trim();
+                            if (query.length() >= 3) {
+                                status.setText("Suche: " + query);
+                                result.accept(query);
+                                return;
+                            }
                         }
                     }
                     AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);

@@ -525,20 +525,21 @@ public class MainActivity extends AppCompatActivity {
         content.addView(label("VisionHUD", 28, Color.WHITE, "sans-serif-medium"));
         content.addView(label("Anzeigemodus auswählen", 15, 0xffc7d2df, "sans-serif"));
         String[] titles = {"Nur Karte", "Karte + Geschwindigkeit", "Nur Geschwindigkeit", "OBD-spezifisch"};
-        for (int row = 0; row < 2; row++) {
+        for (int row = 0; row < 3; row++) {
             LinearLayout tiles = new LinearLayout(this);
-            content.addView(tiles, new LinearLayout.LayoutParams(-1, -2));
+            content.addView(tiles, new LinearLayout.LayoutParams(-1, 0, 1f));
             for (int col = 0; col < 2; col++) {
                 final int choice = row * 2 + col;
+                if (choice == 5) { tiles.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1f)); continue; }
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
                 tile.setPadding(dp(10), dp(10), dp(10), dp(10));
                 tile.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),
                         panel(0xff151d28, 12, 0xff354250), null));
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -1, 1f);
                 p.setMargins(dp(4), dp(8), dp(4), 0);
                 tiles.addView(tile, p);
-                TextView title = label(titles[choice], 15, Color.WHITE, "sans-serif-medium");
+                TextView title = label(choice == 4 ? "Einstellungen" : titles[choice], 15, Color.WHITE, "sans-serif-medium");
                 title.setMinHeight(dp(44));
                 tile.addView(title);
                 View preview = new View(this) {
@@ -572,11 +573,17 @@ public class MainActivity extends AppCompatActivity {
                             paint.setTextAlign(android.graphics.Paint.Align.CENTER);
                             c.drawText("OBD-II",80,48,paint); c.drawText("In Entwicklung",80,70,paint);
                         }
+                        if (choice == 4) {
+                            paint.setColor(0xffa8c9ef); paint.setTextSize(48);
+                            paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+                            c.drawText("⚙",80,66,paint);
+                        }
                         c.restore();
                     }
                 };
-                tile.addView(preview, new LinearLayout.LayoutParams(-1, dp(96)));
+                tile.addView(preview, new LinearLayout.LayoutParams(-1, 0, 1f));
                 if (choice == 3) { tile.setAlpha(.45f); tile.setEnabled(false); }
+                else if (choice == 4) { tile.setFocusable(true); tile.setOnClickListener(v -> showHomeSettings()); }
                 else {
                     tile.setFocusable(true);
                     tile.setOnClickListener(v -> {
@@ -588,11 +595,14 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         }
-        LinearLayout actions = new LinearLayout(this);
-        content.addView(actions);
-        addAction(actions, "Einstellungen", false, this::showHomeSettings);
-        showCustomDialog(content);
-        if (dialog.getWindow() != null) dialog.getWindow().setLayout(-1, -1);
+        dialog = new AlertDialog.Builder(this).setView(content, 0, 0, 0, 0).setCancelable(false).create();
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(0xff090d13));
+            window.setLayout(-1, -1);
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
     }
 
     private void showAddressSetup(String key, Runnable done) {

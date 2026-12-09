@@ -139,7 +139,7 @@ public class MainActivity extends AppCompatActivity {
     private int offRouteSamples;
     private long lastRouteCheckFix = -1;
     private long nextRouteRequestAt;
-    private static final long ROUTE_RETRY_MS = 10000;
+    private static final long ROUTE_RETRY_MS = 3000;
     private Integer lastKnownLimit;
     private android.animation.ValueAnimator positionAnimation;
     private double displayedLat, displayedLon;
@@ -536,7 +536,8 @@ public class MainActivity extends AppCompatActivity {
             LinearLayout tiles = new LinearLayout(this);
             content.addView(tiles, new LinearLayout.LayoutParams(-1, 0, 1f));
             for (int col = 0; col < 2; col++) {
-                final int choice = row * 2 + col;
+                final int slot = row * 2 + col;
+                final int choice = slot == 5 ? 5 : prefs.getInt("home_tile_" + slot, slot);
                 if (choice == 5) { tiles.addView(new View(this), new LinearLayout.LayoutParams(0, -1, 1f)); continue; }
                 LinearLayout tile = new LinearLayout(this);
                 tile.setOrientation(LinearLayout.VERTICAL);
@@ -605,7 +606,18 @@ public class MainActivity extends AppCompatActivity {
                 tile.setAlpha(0f);
                 tile.setTranslationY(dp(12));
                 tile.animate().alpha(choice == 3 ? .45f : 1f).translationY(0).setStartDelay(choice * 45L).setDuration(280).start();
-                if (choice == 3) { tile.setEnabled(false); }
+                tile.setOnLongClickListener(v -> {
+                    String[] names = {"Nur Karte", "Karte + Geschwindigkeit", "Nur Geschwindigkeit", "OBD-spezifisch", "Einstellungen"};
+                    String[] slots = new String[5];
+                    for (int i = 0; i < 5; i++) slots[i] = (i + 1) + ". " + names[prefs.getInt("home_tile_" + i, i)];
+                    new AlertDialog.Builder(this).setTitle("Kachel tauschen mit …").setItems(slots, (d, target) -> {
+                        int other = prefs.getInt("home_tile_" + target, target);
+                        prefs.edit().putInt("home_tile_" + slot, other).putInt("home_tile_" + target, choice).apply();
+                        renderStage();
+                    }).show();
+                    return true;
+                });
+                if (choice == 3) { tile.setClickable(false); }
                 else if (choice == 4) { tile.setFocusable(true); tile.setOnClickListener(v -> showHomeSettings()); }
                 else {
                     tile.setFocusable(true);
@@ -757,27 +769,6 @@ public class MainActivity extends AppCompatActivity {
 
         LinearLayout content = newDialogContent("NAVIGATION",
                 "Wohin?", "Adresse oder Ort eingeben. Start: aktueller GPS-Standort.");
-        content.addView(label("Meine Orte", 16, Color.WHITE, "sans-serif-medium"));
-        for (String key : new String[]{"home", "work"}) {
-            String title = key.equals("home") ? "Zuhause" : "Arbeit";
-            LinearLayout row = new LinearLayout(this);
-            content.addView(label(title + ": " + prefs.getString("saved_" + key + "_name", "Nicht festgelegt"),
-                    13, 0xffc7d2df, "sans-serif"));
-            content.addView(row);
-            addAction(row, title, true, () -> {
-                if (!prefs.contains("saved_" + key + "_lat")) {
-                    Toast.makeText(this, "Adresse suchen und als " + title + " speichern.", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                if (!initializeHere()) return;
-                selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", title));
-            });
-            addAction(row, "Löschen", false, () -> {
-                prefs.edit().remove("saved_" + key + "_lat").remove("saved_" + key + "_lon")
-                        .remove("saved_" + key + "_name").apply();
-                renderStage();
-            });
-        }
         EditText input = new EditText(this);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
@@ -946,6 +937,40 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void searchDestinations(String query, LinearLayout results, java.util.function.Consumer<String> feedback) {
+        String command = query.toLowerCase(java.util.Locale.GERMAN).trim().replaceAll("[.!?]+$", "");
+        String[] numbers = {"eins", "zwei", "drei", "vier", "fünf", "sechs"};
+        if (feedback != null) {
+            for (int i = 0; i < numbers.length; i++) {
+                if (command.equals(numbers[i]) || command.equals(String.valueOf(i + 1))) {
+                    View item = results.getChildAt(i);
+                    if (item != null && item.isClickable()) item.performClick();
+                    else feedback.accept("Dieser Treffer ist nicht verfügbar.");
+                    return;
+                }
+            }
+            if (command.equals("scroll runter") || command.equals("scroll rauf") || command.equals("scroll hoch")) {
+                android.view.ViewParent parent = results.getParent();
+                while (parent != null && !(parent instanceof android.widget.ScrollView)) parent = parent.getParent();
+                if (parent instanceof android.widget.ScrollView) {
+                    android.widget.ScrollView scroll = (android.widget.ScrollView) parent;
+                    scroll.smoothScrollBy(0, command.endsWith("runter") ? dp(240) : -dp(240));
+                }
+                feedback.accept("Sage eine Nummer, um einen Treffer auszuwählen.");
+                return;
+            }
+        }
+        String key = command.equals("zuhause") || command.equals("nach hause") || command.equals("bring mich nach hause") ? "home"
+                : command.equals("arbeit") || command.equals("zur arbeit") || command.equals("bring mich zur arbeit") ? "work" : null;
+        if (key != null) {
+            if (prefs.contains("saved_" + key + "_lat") && initializeHere()) {
+                selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
+            } else {
+                results.removeAllViews();
+                results.addView(label("Adresse nicht verfügbar. Bitte in den Einstellungen festlegen.", 14, Color.WHITE, "sans-serif"));
+                if (feedback != null) feedback.accept("Die gespeicherte Adresse ist nicht verfügbar.");
+            }
+            return;
+        }
         results.removeAllViews();
         int request = ++searchGeneration;
         if (query.length() < 3) {
@@ -986,12 +1011,9 @@ public class MainActivity extends AppCompatActivity {
                 results.addView(item, params);
                 item.setFocusable(true);
                 item.setOnClickListener(v -> selectInitialDestination(place.getGeoCoordinates(), place.getTitle()));
-                LinearLayout save = new LinearLayout(this);
-                results.addView(save);
-                addAction(save, "Als Zuhause", false, () -> savePlace("home", place));
-                addAction(save, "Als Arbeit", false, () -> savePlace("work", place));
+
             }
-            if (feedback != null) feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel." : "Wähle einen Treffer aus oder nenne ein anderes Ziel.");
+            if (feedback != null) feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel." : "Sage eins für den ersten Treffer oder eine andere Nummer. Du kannst auch scroll runter oder scroll rauf sagen.");
         });
     }
 
@@ -1988,7 +2010,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         lastChromeStopped = inHud ? stopped : null;
-        boolean summaryVisible = inHud && mode != SPEED && route != null && stopped;
+        boolean summaryVisible = inHud && mode != SPEED && route != null && (stopped || !cleanMap());
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);

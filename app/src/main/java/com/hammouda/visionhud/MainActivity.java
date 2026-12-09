@@ -595,9 +595,73 @@ public class MainActivity extends AppCompatActivity {
         if (dialog.getWindow() != null) dialog.getWindow().setLayout(-1, -1);
     }
 
+    private void showAddressSetup(String key, Runnable done) {
+        if (dialog != null) dialog.dismiss();
+        String title = key.equals("home") ? "Heimatadresse" : "Arbeitsadresse";
+        LinearLayout content = newDialogContent("NAVIGATION / EINRICHTUNG", title,
+                "Optionalen Ort speichern. Es wird keine Route gestartet.");
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setHint("Adresse suchen");
+        input.setTextColor(Color.WHITE);
+        input.setHintTextColor(0xff9aa9bc);
+        content.addView(input);
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        content.addView(results);
+        Runnable finish = () -> {
+            searchGeneration++;
+            prefs.edit().putBoolean("setup_" + key, true).apply();
+            done.run();
+        };
+        addAction(actions, "Überspringen", false, finish);
+        addAction(actions, "Suchen", true, () -> {
+            results.removeAllViews();
+            String query = input.getText().toString().trim();
+            int request = ++searchGeneration;
+            if (query.length() < 3 || !initializeHere()) {
+                results.addView(label("Adresse prüfen oder HERE-Verbindung prüfen.", 14, Color.WHITE, "sans-serif"));
+                return;
+            }
+            SearchOptions options = new SearchOptions();
+            options.languageCode = LanguageCode.DE_DE;
+            options.maxItems = 6;
+            results.addView(label("Suche läuft …", 14, Color.WHITE, "sans-serif"));
+            searchEngine.searchByText(new TextQuery(query, new TextQuery.Area(demoOrigin())), options, (error, places) -> {
+                if (isFinishing() || isDestroyed() || request != searchGeneration) return;
+                results.removeAllViews();
+                if (error != null || places == null || places.isEmpty()) {
+                    results.addView(label("Keine Treffer oder Suche fehlgeschlagen.", 14, Color.WHITE, "sans-serif"));
+                    return;
+                }
+                for (Place place : places) {
+                    GeoCoordinates coordinates = place.getGeoCoordinates();
+                    if (coordinates == null) continue;
+                    LinearLayout row = new LinearLayout(this);
+                    results.addView(row);
+                    addAction(row, place.getAddress().addressText, false, () -> {
+                        prefs.edit().putLong("saved_" + key + "_lat", Double.doubleToRawLongBits(coordinates.latitude))
+                            .putLong("saved_" + key + "_lon", Double.doubleToRawLongBits(coordinates.longitude))
+                            .putString("saved_" + key + "_name", place.getAddress().addressText).apply();
+                        finish.run();
+                    });
+                }
+            });
+        });
+        showCustomDialog(content);
+    }
+
     private void showHomeSettings() {
         if (dialog != null) dialog.dismiss();
         LinearLayout content = newDialogContent("SYSTEM", "Einstellungen", "VisionHUD personalisieren");
+        for (String key : new String[]{"home", "work"}) {
+            LinearLayout row = new LinearLayout(this);
+            content.addView(row);
+            addAction(row, (key.equals("home") ? "Heimatadresse" : "Arbeitsadresse") + " ändern",
+                    false, () -> showAddressSetup(key, this::showHomeSettings));
+        }
         String[] keys = {BRIGHTNESS, ALWAYS_MIRROR, MAP_DETAIL_MODE, VOICE_GUIDANCE, "wake_enabled", DND_OPT_IN};
         String[] names = {"Maximale Helligkeit", "HUD-Spiegelung", "Detaillierte Karte", "Sprachhinweise", "Hey BMW im Stand", "Nicht stören"};
         for (int i = 0; i < keys.length; i++) {
@@ -647,6 +711,17 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showDestinationPrompt() {
+        for (String key : new String[]{"home", "work"}) {
+            if (!prefs.getBoolean("setup_" + key, false)) {
+                if (prefs.contains("saved_" + key + "_lat")) {
+                    prefs.edit().putBoolean("setup_" + key, true).apply();
+                } else {
+                    showAddressSetup(key, this::renderStage);
+                    return;
+                }
+            }
+        }
+
         LinearLayout content = newDialogContent("NAVIGATION",
                 "Wohin?", "Adresse oder Ort eingeben. Start: aktueller GPS-Standort.");
         content.addView(label("Meine Orte", 16, Color.WHITE, "sans-serif-medium"));

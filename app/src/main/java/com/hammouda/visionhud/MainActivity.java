@@ -291,6 +291,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
+        visualDriving = false;
+        visualMotionSamples = visualStillSamples = 0;
+        visualLastSample = -1;
+        lastChromeStopped = null;
         cameraDistanceMeters = 650.0;
         wakeOptIn = prefs.getBoolean("wake_enabled", false);
         wakePermissionAsked = false;
@@ -1935,6 +1939,27 @@ public class MainActivity extends AppCompatActivity {
         navigationBarHidden = hidden;
     }
 
+    private boolean visualDriving;
+    private int visualMotionSamples;
+    private int visualStillSamples;
+    private long visualLastSample = -1;
+    private Boolean lastChromeStopped;
+
+    private void updateVisualMotion() {
+        if (latestFix == null || !latestFix.hasSpeed()) return;
+        long sample = latestFix.getElapsedRealtimeNanos();
+        if (sample == visualLastSample) return;
+        visualLastSample = sample;
+        float kmh = latestFix.getSpeed() * 3.6f;
+        if (kmh >= 3f) {
+            visualStillSamples = 0;
+            if (++visualMotionSamples >= 2) visualDriving = true;
+        } else {
+            visualMotionSamples = 0;
+            if (++visualStillSamples >= 2) visualDriving = false;
+        }
+    }
+
     private void updateHudChrome() {
         updateNavigationBar();
         boolean inHud = stage == HUD;
@@ -1951,8 +1976,19 @@ public class MainActivity extends AppCompatActivity {
             mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
             speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
         }
-        boolean stopped = latestFix != null && latestFix.getSpeed() == 0f;
-        boolean summaryVisible = inHud && mode != SPEED && route != null && canChangeMode();
+        updateVisualMotion();
+        boolean stopped = !visualDriving;
+        if (inHud && lastChromeStopped != null && lastChromeStopped != stopped) {
+            android.view.ViewParent parent = hud.getParent();
+            if (parent instanceof android.view.ViewGroup) {
+                android.transition.AutoTransition transition = new android.transition.AutoTransition();
+                transition.setDuration(350);
+                transition.excludeTarget(R.id.change_mode, true);
+                android.transition.TransitionManager.beginDelayedTransition((android.view.ViewGroup) parent, transition);
+            }
+        }
+        lastChromeStopped = inHud ? stopped : null;
+        boolean summaryVisible = inHud && mode != SPEED && route != null && stopped;
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
@@ -1963,8 +1999,10 @@ public class MainActivity extends AppCompatActivity {
         hud.setPadding(pad, pad, pad, pad);
         boolean combined = mode == MAP_SPEED;
         int max = combined ? (stopped ? 42 : 52) : (stopped ? 100 : 120);
-        speedValue.setAutoSizeTextTypeUniformWithConfiguration(
-                combined ? 20 : 42, max, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+        if (speedValue.getAutoSizeMaxTextSize() != Math.round(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, max, getResources().getDisplayMetrics()))) {
+            speedValue.setAutoSizeTextTypeUniformWithConfiguration(
+                    combined ? 20 : 42, max, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
+        }
         if (mode == MAP_SPEED) {
             speedLimitLabel.setVisibility(cleanMap() ? View.GONE : View.VISIBLE);
             speedStatus.setVisibility(cleanMap() && latestFix != null ? View.GONE : View.VISIBLE);

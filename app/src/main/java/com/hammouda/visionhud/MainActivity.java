@@ -109,7 +109,30 @@ public class MainActivity extends AppCompatActivity {
     private static final double DEMO_LONGITUDE = 11.5755;
 
     // Create native HERE objects only after initializeHere() succeeds.
+    private Location warmFix;
+    private final LocationListener warmListener = new LocationListener() {
+        @Override public void onLocationChanged(Location location) {
+            if (location.hasAccuracy() && location.getAccuracy() > 0) warmFix = new Location(location);
+        }
+        @Override public void onProviderEnabled(String provider) {}
+        @Override public void onProviderDisabled(String provider) {}
+        @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
+    };
+
+    @SuppressWarnings("MissingPermission")
+    private void warmLocation() {
+        if (!hasFineLocation() || locationManager == null) return;
+        try {
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, warmListener, Looper.getMainLooper());
+            Location cached = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+            if (cached != null && (warmFix == null || cached.getElapsedRealtimeNanos() > warmFix.getElapsedRealtimeNanos())) warmFix = cached;
+        } catch (SecurityException | IllegalArgumentException ignored) {}
+    }
+
     private GeoCoordinates demoOrigin() {
+        Location fix = latestFix != null ? latestFix : warmFix;
+        if (fix != null && SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos() < 60000000000L)
+            return new GeoCoordinates(fix.getLatitude(), fix.getLongitude());
         return new GeoCoordinates(DEMO_LATITUDE, DEMO_LONGITUDE);
     }
     private GeoCoordinates destination;
@@ -168,12 +191,21 @@ public class MainActivity extends AppCompatActivity {
             if (!listening || stage != HUD || !resumed) return;
             long ageMs = (SystemClock.elapsedRealtimeNanos()
                     - location.getElapsedRealtimeNanos()) / 1000000L;
-            if (!location.hasSpeed() || ageMs < 0 || ageMs >= FIX_TIMEOUT_MS
-                    || !Float.isFinite(location.getSpeed()) || location.getSpeed() < 0) {
+            if (ageMs < 0 || ageMs >= FIX_TIMEOUT_MS) {
                 showUnavailable("Keine aktuellen GPS-Daten");
                 return;
             }
             latestFix = new Location(location);
+            if (!location.hasSpeed() || !Float.isFinite(location.getSpeed()) || location.getSpeed() < 0) {
+                lastZeroFix = -1;
+                zeroSamples = 0;
+                speedValue.setText("—");
+                updateModeButton();
+                if (mode != SPEED) { requestRouteIfReady(); followPosition(); }
+                handler.removeCallbacks(expireFix);
+                handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
+                return;
+            }
             boolean zero = location.getSpeed() == 0f;
             if (zero) {
                 long fix = location.getElapsedRealtimeNanos() / 1000000L;
@@ -2176,6 +2208,13 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             listening = true;
+            if (warmFix != null && warmFix.hasAccuracy() && warmFix.getAccuracy() <= 35
+                    && SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos() < FIX_TIMEOUT_MS * 1000000L) {
+                // A cached position can seed routing, but never confirms stationary interaction.
+                latestFix = new Location(warmFix);
+                requestRouteIfReady();
+                followPosition();
+            }
         } catch (SecurityException | IllegalArgumentException e) {
             showUnavailable("GPS nicht verfügbar");
         }
@@ -2326,6 +2365,7 @@ public class MainActivity extends AppCompatActivity {
         if (code != REQUEST_LOCATION) return;
         requestingPermission = false;
         restartSession = false;
+        if (hasFineLocation()) warmLocation();
         if (stage != HUD) return;
         if (hasFineLocation()) {
             startLocation();
@@ -2409,6 +2449,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        warmLocation();
         applyDnd();
         maybeAskDndPreference();
         if (stage == SEARCH_DESTINATION && pendingMicrophoneRequest != null
@@ -2453,6 +2494,7 @@ public class MainActivity extends AppCompatActivity {
         restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         stopLocation();
         if (stage == HUD) showUnavailable("Warte auf GPS-Signal");
+        if (locationManager != null) locationManager.removeUpdates(warmListener);
         super.onStop();
     }
 

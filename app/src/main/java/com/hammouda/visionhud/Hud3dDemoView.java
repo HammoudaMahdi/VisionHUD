@@ -31,6 +31,12 @@ public final class Hud3dDemoView extends View {
     private static final float RING_Z = 46f, RING_R = 14f;
     private final boolean full;
     private HudRoutePreview previewRoute;
+    private boolean embeddedPreview;
+    void setEmbeddedPreview(boolean value) {
+        embeddedPreview = value;
+        setContentDescription(value ? "HERE-Routenvorschau im Stand" : "Simulierte 3D-Navigation");
+        invalidate();
+    }
     private double previewAt;
     void setRoutePreview(HudRoutePreview route, double at) {
         previewRoute = route; previewAt = at; invalidate();
@@ -231,7 +237,7 @@ public final class Hud3dDemoView extends View {
         stroke(BLUE, 5f, null); c.drawPath(path,p);
         fill(Color.WHITE); c.drawPath(path,p);
         HudRoutePreview.Instruction next=previewRoute.next(previewAt);
-        text(c, "ROUTENVORSCHAU", 650, 73, 19, LIGHT, Paint.Align.LEFT);
+        text(c, embeddedPreview ? "3D · IM STAND" : "ROUTENVORSCHAU", 650, 73, 19, LIGHT, Paint.Align.LEFT);
         if(next!=null) {
             text(c,HudRoutePreview.distanceText(Math.max(0,next.at-previewAt)),650,130,44,Color.WHITE,Paint.Align.LEFT);
             // Wrap real HERE instructions rather than inventing street or exit names.
@@ -251,7 +257,7 @@ public final class Hud3dDemoView extends View {
         double remaining=Math.max(0,previewRoute.length-previewAt);
         long minutes=Math.round(previewRoute.durationSeconds*remaining/Math.max(1,previewRoute.length)/60.0);
         text(c,HudRoutePreview.distanceText(remaining)+"  ·  ca. "+minutes+" min",480,389,25,Color.WHITE,Paint.Align.CENTER);
-        text(c,"SIMULATION",120,325,20,LIGHT,Paint.Align.CENTER);
+        text(c,embeddedPreview ? "VORSCHAU" : "SIMULATION",120,325,20,LIGHT,Paint.Align.CENTER);
     }
 
     @Override protected void onDraw(Canvas c) {

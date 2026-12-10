@@ -889,6 +889,7 @@ public class MainActivity extends AppCompatActivity {
         addAction(actions, "Links", false, () -> renderer.setScene(1));
         addAction(actions, "Rechts", false, () -> renderer.setScene(2));
         addAction(actions, "Kreis", false, () -> renderer.setScene(3));
+        addAction(actions, "Autobahn", false, () -> renderer.setScene(4));
         addAction(actions, "Spiegeln", false, () -> renderer.setMirrored(!renderer.isMirrored()));
         addAction(actions, "Ende", true, this::close3dDemo);
         dialog = new AlertDialog.Builder(this).setView(content, 0, 0, 0, 0).setCancelable(false).create();

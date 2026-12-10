@@ -32,6 +32,12 @@ public final class Hud3dDemoView extends View {
     private final boolean full;
     private HudRoutePreview previewRoute;
     private boolean embeddedPreview;
+    private boolean routeDemoPlayback;
+    void setRouteDemoPlayback(boolean enabled) {
+        routeDemoPlayback = enabled;
+        setContentDescription(enabled ? "DEMO · simulierte HERE-Routenvorschau" : "HERE-Routenvorschau im Stand");
+        invalidate();
+    }
     private String previewStatus = "Warte auf HERE-Route …", previewSpeed = "—";
     private Integer previewLimit;
     void setPreviewStatus(String status) {
@@ -335,7 +341,7 @@ public final class Hud3dDemoView extends View {
         String eta = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
                 .format(new java.util.Date(System.currentTimeMillis() + minutes * 60000L));
         drawV3Summary(c, HudRoutePreview.distanceText(remaining), "≈ " + minutes + " min", eta);
-        text(c, "3D · VORSCHAU IM STAND", 480, 35, 17, LIGHT, Paint.Align.CENTER);
+        text(c, routeDemoPlayback ? "DEMO · SIMULATION" : "3D · VORSCHAU IM STAND", 480, 35, 17, LIGHT, Paint.Align.CENTER);
     }
 
     @Override protected void onDraw(Canvas c) {

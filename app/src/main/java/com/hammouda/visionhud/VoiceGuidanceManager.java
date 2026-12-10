@@ -218,6 +218,11 @@ final class VoiceGuidanceManager {
         if (speak("In etwa "+meters+" Metern: "+instruction.text)) instruction.phase=phase;
     }
 
+    // Explicit, stationary playback only; does not inject synthetic fixes into live matching.
+    boolean speakPreview(String text) {
+        return enabled && ready && !closed && speak("Vorschau: " + text);
+    }
+
     private boolean speak(String text) {
         long now=SystemClock.elapsedRealtime();
         if (spoken && now-lastSpeech<5000) return false;

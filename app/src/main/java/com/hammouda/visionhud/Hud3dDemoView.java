@@ -30,6 +30,11 @@ public final class Hud3dDemoView extends View {
     private static final float CX = 420f;
     private static final float RING_Z = 46f, RING_R = 14f;
     private final boolean full;
+    private HudRoutePreview previewRoute;
+    private double previewAt;
+    void setRoutePreview(HudRoutePreview route, double at) {
+        previewRoute = route; previewAt = at; invalidate();
+    }
     private boolean mirrored;
     private int scene;
     private float bend;
@@ -204,6 +209,51 @@ public final class Hud3dDemoView extends View {
         drawRoute(c);
     }
 
+    private void drawHerePreview(Canvas c) {
+        // Only the known route centerline is rendered; no guessed lane widths or branches.
+        count = previewRoute.sample(previewAt, xs, zs);
+        c.save(); c.clipRect(36, 30, 620, 340);
+        path.reset();
+        boolean started = false;
+        for (int i=0; i<count; i++) {
+            // Clip geometry behind the virtual camera instead of projecting it as a fictitious road.
+            if (zs[i] < 0f) { started=false; continue; }
+            float x=projectX(xs[i],zs[i]), y=projectY(zs[i]);
+            if (!started) { path.moveTo(x,y); started=true; } else path.lineTo(x,y);
+        }
+        stroke(0xff092e4c, 20f, null); c.drawPath(path,p);
+        stroke(0xff116da7, 11f, null); c.drawPath(path,p);
+        stroke(BLUE, 6f, route); c.drawPath(path,p);
+        c.restore();
+        path.reset(); path.moveTo(CX, 287); path.lineTo(CX-27, 331);
+        path.lineTo(CX, 320); path.lineTo(CX+27,331); path.close();
+        stroke(0xff0b5489, 12f, null); c.drawPath(path,p);
+        stroke(BLUE, 5f, null); c.drawPath(path,p);
+        fill(Color.WHITE); c.drawPath(path,p);
+        HudRoutePreview.Instruction next=previewRoute.next(previewAt);
+        text(c, "ROUTENVORSCHAU", 650, 73, 19, LIGHT, Paint.Align.LEFT);
+        if(next!=null) {
+            text(c,HudRoutePreview.distanceText(Math.max(0,next.at-previewAt)),650,130,44,Color.WHITE,Paint.Align.LEFT);
+            // Wrap real HERE instructions rather than inventing street or exit names.
+            String[] words=next.text.split("\\s+");
+            String line=""; int row=0;
+            for(String word:words) {
+                String candidate=line.isEmpty()?word:line+" "+word;
+                p.setTypeface(font);p.setTextSize(20);
+                if(p.measureText(candidate)>270 && !line.isEmpty()) {
+                    text(c,line,650,168+row*25,20,Color.WHITE,Paint.Align.LEFT);
+                    row++;line=word;
+                    if(row==5) break;
+                } else line=candidate;
+            }
+            if(row<5&&!line.isEmpty()) text(c,line,650,168+row*25,20,Color.WHITE,Paint.Align.LEFT);
+        } else text(c,"Ziel erreicht",650,130,28,Color.WHITE,Paint.Align.LEFT);
+        double remaining=Math.max(0,previewRoute.length-previewAt);
+        long minutes=Math.round(previewRoute.durationSeconds*remaining/Math.max(1,previewRoute.length)/60.0);
+        text(c,HudRoutePreview.distanceText(remaining)+"  ·  ca. "+minutes+" min",480,389,25,Color.WHITE,Paint.Align.CENTER);
+        text(c,"SIMULATION",120,325,20,LIGHT,Paint.Align.CENTER);
+    }
+
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
         c.drawColor(Color.BLACK);
@@ -216,6 +266,10 @@ public final class Hud3dDemoView extends View {
 
         // Separate scene opacity from the black background; never illuminate the whole glass.
         int layer = c.saveLayerAlpha(0, 0, W, H, Math.round(entrance * 255f));
+        if (previewRoute != null) {
+            drawHerePreview(c);
+            c.restoreToCount(layer); c.restore(); return;
+        }
         // The near field stays aligned with the white marker. The distant junction
         // is introduced with a smooth crossfade and modest perspective expansion.
         if (roundBlend < .999f) {

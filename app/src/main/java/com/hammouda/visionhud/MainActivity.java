@@ -76,7 +76,9 @@ public class MainActivity extends AppCompatActivity {
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
             ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6,
-            ASK_SPEED_LIMIT = 7, CHOOSE_MAP_STYLE = 8, CHOOSE_NAV_DISPLAY = 9, HUD_3D_DEMO = 10;
+            ASK_SPEED_LIMIT = 7, CHOOSE_MAP_STYLE = 8, CHOOSE_NAV_DISPLAY = 9, HUD_3D_DEMO = 10, HUD_3D_ROUTE = 11;
+    private Runnable previewTick;
+    private int previewGeneration;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
@@ -417,6 +419,9 @@ public class MainActivity extends AppCompatActivity {
             case HUD_3D_DEMO:
                 show3dDemo();
                 break;
+            case HUD_3D_ROUTE:
+                showHere3dPreview();
+                break;
             case CHOOSE_MAP_STYLE:
                 showMapStylePicker();
                 break;
@@ -681,7 +686,8 @@ public class MainActivity extends AppCompatActivity {
                         mode = choice;
                         standaloneSpeedLimit = false;
                         if (mode != SPEED && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC))) {
-                            open3dDemo();
+                            stage = SEARCH_DESTINATION;
+                            renderStage();
                         } else {
                             stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
                             renderStage();
@@ -763,7 +769,7 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout content = newDialogContent("SYSTEM", "Einstellungen", "VisionHUD personalisieren");
         LinearLayout nav = new LinearLayout(this);
         content.addView(nav);
-        addAction(nav, "Navigationsdarstellung: " + (NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "3D (Demo)" : "Klassisch"), false, () -> showNavigationDisplayPicker(false));
+        addAction(nav, "Navigationsdarstellung: " + (NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "3D (Routenvorschau)" : "Klassisch"), false, () -> showNavigationDisplayPicker(false));
         LinearLayout demo = new LinearLayout(this);
         content.addView(demo);
         addAction(demo, "3D-HUD im Stand ansehen", false, this::open3dDemo);
@@ -799,7 +805,7 @@ public class MainActivity extends AppCompatActivity {
     private void showNavigationDisplayPicker(boolean firstRun) {
         if (dialog != null) dialog.dismiss();
         LinearLayout content = newDialogContent("DISPLAY / NAVIGATION", "Navigationsdarstellung",
-                "Wähle deine bevorzugte Ansicht. Die Auswahl bleibt gespeichert und ist in den Einstellungen änderbar. 3D ist zunächst eine stationäre Simulation.");
+                "Wähle deine bevorzugte Ansicht. Die Auswahl bleibt gespeichert und ist in den Einstellungen änderbar. 3D nutzt echte HERE-Routen in einer stationären Routensimulation.");
         for (String value : new String[]{NAV_CLASSIC, NAV_3D}) {
             boolean three = NAV_3D.equals(value);
             LinearLayout tile = new LinearLayout(this);
@@ -810,7 +816,7 @@ public class MainActivity extends AppCompatActivity {
             lp.topMargin = dp(12);
             content.addView(tile, lp);
             TextView title = label((value.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "✓  " : "")
-                    + (three ? "3D Navigation · Demo" : "Klassische HERE-Karte"), 18, Color.WHITE, "sans-serif-medium");
+                    + (three ? "3D Navigation · Routenvorschau" : "Klassische HERE-Karte"), 18, Color.WHITE, "sans-serif-medium");
             tile.addView(title);
             if (three) {
                 Hud3dDemoView preview = new Hud3dDemoView(this, false, false);
@@ -874,6 +880,91 @@ public class MainActivity extends AppCompatActivity {
             window.setLayout(-1, -1);
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         }
+    }
+
+    private void stopHerePreview() {
+        previewGeneration++;
+        if (previewTick != null) { handler.removeCallbacks(previewTick); previewTick = null; }
+        if (voiceGuidance != null) voiceGuidance.suspend();
+    }
+
+    private void showHere3dPreview() {
+        stopHerePreview();
+        stopLocation();
+        if (locationManager != null) locationManager.removeUpdates(warmListener);
+        final int generation = previewGeneration;
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(Color.BLACK);
+        TextView notice = label("HERE · ROUTENSIMULATION – NUR IM STAND", 13, Color.WHITE, "sans-serif-medium");
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(dp(6),dp(5),dp(6),dp(5));
+        content.addView(notice);
+        TextView status = label("Route wird berechnet …", 16, Color.WHITE, "sans-serif-medium");
+        status.setGravity(Gravity.CENTER);
+        content.addView(status);
+        Hud3dDemoView renderer = new Hud3dDemoView(this, mirrored, true);
+        renderer.setVisibility(View.INVISIBLE);
+        content.addView(renderer,new LinearLayout.LayoutParams(-1,0,1f));
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        addAction(actions,"Beenden",true,() -> { stopHerePreview(); close3dDemo(); });
+        dialog = new AlertDialog.Builder(this).setView(content,0,0,0,0).setCancelable(false).create();
+        dialog.show();
+        Window window = dialog.getWindow();
+        if(window!=null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+            window.setLayout(-1,-1);
+        }
+        if (destination == null || !initializeHere()) {
+            status.setText("HERE oder Ziel nicht verfügbar");
+            return;
+        }
+        // Fresh known start if available, otherwise explicitly identified Munich test origin.
+        Location fix = warmFix;
+        long age = fix == null ? Long.MAX_VALUE :
+                (SystemClock.elapsedRealtimeNanos()-fix.getElapsedRealtimeNanos())/1000000L;
+        boolean known = fix != null && age >= 0 && age < 60000 && fix.hasAccuracy()
+                && fix.getAccuracy() > 0 && fix.getAccuracy() <= 50;
+        GeoCoordinates origin = known ? new GeoCoordinates(fix.getLatitude(),fix.getLongitude())
+                : new GeoCoordinates(DEMO_LATITUDE,DEMO_LONGITUDE);
+        final String startLabel = known ? "GPS-Start (Momentaufnahme)" : "Teststart München";
+        status.setText(startLabel + " · Route wird berechnet …");
+        RoutingOptions options = new RoutingOptions();
+        options.textOptions.language = LanguageCode.DE_DE;
+        routingEngine.calculateRoute(Arrays.asList(new Waypoint(origin),new Waypoint(destination)),
+                options,(error,routes) -> {
+            if (isDestroyed() || stage != HUD_3D_ROUTE || generation != previewGeneration) return;
+            if(error!=null || routes==null || routes.isEmpty()) {
+                status.setText("HERE-Route nicht verfügbar"); return;
+            }
+            HudRoutePreview model;
+            try { model = new HudRoutePreview(routes.get(0)); }
+            catch(RuntimeException | LinkageError e) { status.setText("Routengeometrie nicht verfügbar"); return; }
+            if(!model.valid()) { status.setText("Keine gültige Routengeometrie"); return; }
+            status.setText(startLabel+" · simulierte Position · "+destinationName);
+            renderer.setRoutePreview(model,0);
+            renderer.setVisibility(View.VISIBLE);
+            previewTick = new Runnable() {
+                double at;
+                HudRoutePreview.Instruction announced;
+                long last = SystemClock.elapsedRealtime();
+                @Override public void run() {
+                    if(generation!=previewGeneration || stage!=HUD_3D_ROUTE || isDestroyed()) return;
+                    long now=SystemClock.elapsedRealtime();
+                    if(!resumed) { last=now; handler.postDelayed(this,250); return; }
+                    at=Math.min(model.length,at+Math.min(.25,Math.max(0,(now-last)/1000.0))*15);
+                    last=now;
+                    renderer.setRoutePreview(model,at);
+                    HudRoutePreview.Instruction next=model.next(at);
+                    if(next!=null && next!=announced && next.at-at<=130
+                            && voiceGuidance.speakPreview(next.text)) announced=next;
+                    if(at<model.length) handler.postDelayed(this,50);
+                    else { status.setText("Routenvorschau beendet · "+destinationName); previewTick=null; }
+                }
+            };
+            handler.post(previewTick);
+        });
     }
 
     private void showMapStylePicker() {
@@ -1074,7 +1165,11 @@ public class MainActivity extends AppCompatActivity {
         speedLimitProvider.clear();
         routeAttempted = false;
         routePending = false;
-        stage = ASK_ORIENTATION;
+        if (NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) && mode != SPEED) {
+            stopLocation();
+            stage = HUD_3D_ROUTE;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        } else stage = ASK_ORIENTATION;
         renderStage();
     }
 
@@ -2594,7 +2689,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (stage == HUD_3D_DEMO) return;
+        if (stage == HUD_3D_DEMO || stage == HUD_3D_ROUTE) return;
         warmLocation();
         if (!hasFineLocation() && !requestingPermission && !prefs.getBoolean("startup_location_asked", false)) {
             prefs.edit().putBoolean("startup_location_asked", true).apply();
@@ -2666,6 +2761,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onDestroy() {
+        stopHerePreview();
         releaseDnd();
         stopWakeTest();
         if (assistant != null) assistant.close();

@@ -66,6 +66,21 @@ final class HudRoutePreview {
         double t=(at-lengths.get(i-1))/(lengths.get(i)-lengths.get(i-1));
         return new double[]{a.latitude+(b.latitude-a.latitude)*t, a.longitude+(b.longitude-a.longitude)*t};
     }
+    // Playback coordinates are local to the demo; never supplied to Android GPS.
+    GeoCoordinates coordinateAt(double at) {
+        double[] p = position(at);
+        return new GeoCoordinates(p[0], p[1]);
+    }
+
+    double bearingAt(double at) {
+        double start = Math.max(0, Math.min(length, at - 1));
+        double end = Math.min(length, Math.max(start + .1, at + 4));
+        double[] a = position(start), b = position(end);
+        double east = (b[1] - a[1]) * Math.cos(Math.toRadians((a[0] + b[0]) * .5));
+        double north = b[0] - a[0];
+        return (Math.toDegrees(Math.atan2(east, north)) + 360) % 360;
+    }
+
     // Preserve all nearby geometry vertices, plus interpolated start and end.
     // Local east/north coordinates rotated into the playback heading.
     int sample(double at,float[] x,float[] z) {

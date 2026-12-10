@@ -20,18 +20,27 @@ public final class Hud3dDemoView extends View {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Path path = new Path();
     private final Path ribbon = new Path();
+    private final Path outlineA = new Path(), outlineB = new Path();
+    private final float[] xs = new float[129], zs = new float[129];
+    private final float[] leftX = new float[129], leftY = new float[129];
+    private final float[] rightX = new float[129], rightY = new float[129];
+    private int count;
+    private float roundBlend, labelProgress = 1f;
+    private int previousScene;
+    private static final float CX = 420f;
+    private static final float RING_Z = 46f, RING_R = 14f;
     private final boolean full;
     private boolean mirrored;
     private int scene;
-    private float bend, opacity = 1f;
+    private float bend;
     private float entrance = 1f;
     private ValueAnimator intro;
     private ValueAnimator transition;
     private final Typeface font = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final LinearGradient road = new LinearGradient(0, 60, 0, 320,
-            new int[]{0xff000000, 0xff03101d, 0xff0a2136}, new float[]{0f, .52f, 1f}, Shader.TileMode.CLAMP);
+            new int[]{0xff000000, 0xff05121f, 0xff10263b}, new float[]{0f, .52f, 1f}, Shader.TileMode.CLAMP);
     private final LinearGradient edge = new LinearGradient(0, 30, 0, 330,
-            new int[]{0xff071a2a, 0xff4697d3, LIGHT}, new float[]{0f, .48f, 1f}, Shader.TileMode.CLAMP);
+            new int[]{0xff102338, 0xff5386a6, 0xff9ec7e2}, new float[]{0f, .48f, 1f}, Shader.TileMode.CLAMP);
     private final LinearGradient route = new LinearGradient(0, 40, 0, 330,
             new int[]{0xff1a68b7, BLUE, 0xff8fe9ff}, new float[]{0f, .50f, 1f}, Shader.TileMode.CLAMP);
 
@@ -49,16 +58,24 @@ public final class Hud3dDemoView extends View {
     public void setScene(int value) {
         if (value < 0 || value > 3 || value == scene) return;
         if (transition != null) transition.cancel();
-        final float start = bend;
+        final float start = bend, roundStart = roundBlend;
         final float target = value == 1 ? -1f : value == 2 ? 1f : 0f;
+        final float roundTarget = value == 3 ? 1f : 0f;
+        previousScene = labelProgress < .5f ? previousScene : scene;
         scene = value;
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            bend = target; roundBlend = roundTarget; labelProgress = 1f;
+            invalidate(); return;
+        }
+        labelProgress = 0f;
         transition = ValueAnimator.ofFloat(0f, 1f);
-        transition.setDuration(560);
+        transition.setDuration(roundStart != roundTarget ? 1050 : 650);
         transition.setInterpolator(new AccelerateDecelerateInterpolator());
         transition.addUpdateListener(a -> {
             float t = (float) a.getAnimatedValue();
             bend = start + (target - start) * t;
-            opacity = .35f + .65f * t;
+            roundBlend = roundStart + (roundTarget - roundStart) * t;
+            labelProgress = t;
             invalidate();
         });
         transition.start();
@@ -69,7 +86,7 @@ public final class Hud3dDemoView extends View {
         if (full && android.animation.ValueAnimator.areAnimatorsEnabled()) {
             entrance = 0f;
             intro = ValueAnimator.ofFloat(0f, 1f);
-            intro.setDuration(420);
+            intro.setDuration(760);
             intro.setInterpolator(new AccelerateDecelerateInterpolator());
             intro.addUpdateListener(a -> { entrance = (float) a.getAnimatedValue(); invalidate(); });
             intro.start();
@@ -97,11 +114,94 @@ public final class Hud3dDemoView extends View {
         c.drawText(text, x, y, p);
     }
 
-    private void roadEdge(float side) {
-        path.reset();
-        path.moveTo(420 + side * 182, 321);
-        path.cubicTo(420 + side * 112, 220, 420 + side * 52 + bend * 18, 117,
-                420 + side * 21 + bend * 145, 41);
+    // Camera-space projection of synthetic ground-plane coordinates. Width and
+    // vertical position shrink together with depth, not independently in screen space.
+    private float projectX(float x, float z) { return CX + x * 25f * 24f / (24f + z); }
+    private float projectY(float z) { return 25f + 310f * 24f / (24f + z); }
+    private float clamp(float x) { return Math.max(0f, Math.min(1f, x)); }
+    private float smooth(float x) { x = clamp(x); return x * x * (3f - 2f * x); }
+
+    private void startPoints() { count = 0; }
+    private void point(float x, float z) {
+        if (count < xs.length) { xs[count] = x; zs[count] = z; count++; }
+    }
+    private void linePoints(float x0, float z0, float x1, float z1, int n) {
+        for (int i = 0; i <= n; i++) {
+            if (i == 0 && count > 0) continue;
+            float t = (float) i / n;
+            point(x0 + (x1 - x0) * t, z0 + (z1 - z0) * t);
+        }
+    }
+    private void arcPoints(float from, float to, int n) {
+        for (int i = 0; i <= n; i++) {
+            if (i == 0 && count > 0) continue;
+            double a = from + (to - from) * i / n;
+            point(RING_R * (float) Math.sin(a), RING_Z - RING_R * (float) Math.cos(a));
+        }
+    }
+    private void normalPoints() {
+        startPoints();
+        for (int i = 0; i <= 72; i++) {
+            float z = 148f * i / 72f;
+            float turn = smooth((z - 18f) / 86f);
+            point(bend * 32f * turn, z);
+        }
+    }
+    private void buildRibbon(float halfWidth) {
+        ribbon.reset(); outlineA.reset(); outlineB.reset();
+        if (count < 2) return;
+        for (int i = 0; i < count; i++) {
+            int before = Math.max(0, i - 1), after = Math.min(count - 1, i + 1);
+            float dx = xs[after] - xs[before], dz = zs[after] - zs[before];
+            float length = Math.max(.001f, (float) Math.hypot(dx, dz));
+            float nx = dz / length * halfWidth, nz = -dx / length * halfWidth;
+            leftX[i] = projectX(xs[i] - nx, Math.max(0f, zs[i] - nz));
+            leftY[i] = projectY(Math.max(0f, zs[i] - nz));
+            rightX[i] = projectX(xs[i] + nx, Math.max(0f, zs[i] + nz));
+            rightY[i] = projectY(Math.max(0f, zs[i] + nz));
+            if (i == 0) {
+                ribbon.moveTo(leftX[i], leftY[i]);
+                outlineA.moveTo(leftX[i], leftY[i]);
+                outlineB.moveTo(rightX[i], rightY[i]);
+            } else {
+                ribbon.lineTo(leftX[i], leftY[i]);
+                outlineA.lineTo(leftX[i], leftY[i]);
+                outlineB.lineTo(rightX[i], rightY[i]);
+            }
+        }
+        for (int i = count - 1; i >= 0; i--) ribbon.lineTo(rightX[i], rightY[i]);
+        ribbon.close();
+    }
+    private void drawRoad(Canvas c) {
+        buildRibbon(4.5f);
+        fill(Color.WHITE); p.setShader(road); c.drawPath(ribbon, p);
+        stroke(0xff071b2b, 6f, null); c.drawPath(outlineA, p); c.drawPath(outlineB, p);
+        stroke(LIGHT, 2.8f, edge); c.drawPath(outlineA, p); c.drawPath(outlineB, p);
+    }
+    private void drawRoute(Canvas c) {
+        buildRibbon(1.02f);
+        stroke(0xff092e4c, 11f, null); c.drawPath(ribbon, p);
+        stroke(0xff116da7, 4f, null); c.drawPath(ribbon, p);
+        fill(Color.WHITE); p.setShader(route); c.drawPath(ribbon, p);
+        stroke(LIGHT, 1.4f, route); c.drawPath(outlineA, p); c.drawPath(outlineB, p);
+        p.setShader(null);
+    }
+    private void drawNormal(Canvas c) {
+        normalPoints(); drawRoad(c); drawRoute(c);
+    }
+    private void drawRoundabout(Canvas c) {
+        // Neutral exits first; the roundabout and chosen route are a single ground-plane scene.
+        startPoints(); linePoints(-29f, RING_Z, -RING_R, RING_Z, 12); drawRoad(c);
+        startPoints(); linePoints(RING_R, RING_Z, 32f, RING_Z, 12); drawRoad(c);
+        startPoints(); linePoints(0f, RING_Z + RING_R, 0f, 148f, 24); drawRoad(c);
+        startPoints(); linePoints(0f, 0f, 0f, RING_Z - RING_R, 20); drawRoad(c);
+        startPoints(); arcPoints(0f, (float) (Math.PI * 2), 80); drawRoad(c);
+
+        // Entry, right-hand arc and second exit form one connected ribbon.
+        startPoints(); linePoints(0f, 0f, 0f, RING_Z - RING_R, 20);
+        arcPoints(0f, (float) Math.PI, 40);
+        linePoints(0f, RING_Z + RING_R, 0f, 148f, 28);
+        drawRoute(c);
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -116,56 +216,23 @@ public final class Hud3dDemoView extends View {
 
         // Separate scene opacity from the black background; never illuminate the whole glass.
         int layer = c.saveLayerAlpha(0, 0, W, H, Math.round(entrance * 255f));
-        // Wide high-contrast shapes, no hairline road markings or decorative map labels.
-        path.reset();
-        path.moveTo(238, 321);
-        path.cubicTo(308, 220, 368 + bend * 18, 117, 399 + bend * 145, 41);
-        path.lineTo(441 + bend * 145, 41);
-        path.cubicTo(472 + bend * 18, 117, 532, 220, 602, 321);
-        path.close();
-        fill(Color.WHITE); p.setShader(road); c.drawPath(path, p);
-        for (float side : new float[]{-1f, 1f}) {
-            roadEdge(side);
-            stroke(0xff092c47, 10f, null); c.drawPath(path, p);
-            stroke(LIGHT, 4.5f, edge); c.drawPath(path, p);
+        // The near field stays aligned with the white marker. The distant junction
+        // is introduced with a smooth crossfade and modest perspective expansion.
+        if (roundBlend < .999f) {
+            int normalLayer = c.saveLayerAlpha(0, 0, W, H, Math.round(255f * (1f - roundBlend)));
+            drawNormal(c);
+            c.restoreToCount(normalLayer);
         }
-        path.reset();
-        path.moveTo(420, 312);
-        if (scene == 3) {
-            path.lineTo(420, 126);
-            path.cubicTo(356, 126, 353, 70, 407, 62);
-            path.cubicTo(441, 56, 466, 67, 470, 86);
-            path.lineTo(535, 44);
-        } else {
-            path.cubicTo(420, 220, 420 + bend * 18, 117, 420 + bend * 145, 41);
+        if (roundBlend > .001f) {
+            int roundLayer = c.saveLayerAlpha(0, 0, W, H, Math.round(255f * roundBlend));
+            drawRoundabout(c);
+            c.restoreToCount(roundLayer);
         }
-        if (scene == 3) {
-            stroke(0xff44749b, 9f, null);
-            c.drawOval(354, 53, 479, 130, p);
-        }
-        if (scene == 3) {
-            stroke(0xff082740, 24f, null); c.drawPath(path, p);
-            stroke(0xff0872c1, 15f, null); c.drawPath(path, p);
-            stroke(BLUE, 9f, route); c.drawPath(path, p);
-        } else {
-            // Taper the route with depth rather than using a constant-width screen stroke.
-            ribbon.reset();
-            ribbon.moveTo(407, 312);
-            ribbon.cubicTo(411, 220, 415 + bend * 18, 117, 418 + bend * 145, 41);
-            ribbon.lineTo(422 + bend * 145, 41);
-            ribbon.cubicTo(425 + bend * 18, 117, 429, 220, 433, 312);
-            ribbon.close();
-            stroke(0xff08283e, 18f, null); c.drawPath(ribbon, p);
-            stroke(0xff0a5790, 8f, null); c.drawPath(ribbon, p);
-            fill(BLUE); p.setShader(route); c.drawPath(ribbon, p);
-            stroke(LIGHT, 2.5f, route); c.drawPath(path, p);
-        }
-        p.setShader(null);
 
         // White position arrow on a blue halo. Same mirror transform for every element.
         path.reset();
-        path.moveTo(420, 249); path.lineTo(386, 301);
-        path.lineTo(420, 289); path.lineTo(454, 301); path.close();
+        path.moveTo(420, 257); path.lineTo(389, 306);
+        path.lineTo(420, 294); path.lineTo(451, 306); path.close();
         stroke(0xff06253e, 22f, null); c.drawPath(path, p);
         stroke(0xff0b5489, 12f, null); c.drawPath(path, p);
         stroke(0xff24b9ff, 5f, null); c.drawPath(path, p);
@@ -175,30 +242,34 @@ public final class Hud3dDemoView extends View {
             String[] dist = {"1,2 km", "300 m", "200 m", "150 m"};
             String[] street = {"Geradeaus", "Hauptstraße", "Bahnhofstraße", "2. Ausfahrt"};
             int[] speed = {48, 42, 38, 28};
-            int alpha = Math.round(255f * opacity);
+            int shown = labelProgress < .5f ? previousScene : scene;
+            float fade = labelProgress < .5f ? 1f - smooth(labelProgress * 2f) : smooth((labelProgress - .5f) * 2f);
+            int alpha = Math.round(255f * fade);
             int white = Color.argb(alpha, 255, 255, 255);
             c.save(); c.translate(650, 168);
             stroke(white, 7f, null);
             path.reset();
-            if (scene == 3) {
-                c.drawArc(-25, -25, 25, 25, 40, 285, false, p);
-                path.moveTo(10, -27); path.lineTo(28, -27); path.lineTo(28, -8);
-            } else if (scene == 0) {
+            if (shown == 3) {
+                c.drawArc(-22, -20, 22, 24, 90, -180, false, p);
+                path.moveTo(0, 31); path.lineTo(0, 24);
+                path.moveTo(0, -20); path.lineTo(0, -38);
+                path.moveTo(-12, -26); path.lineTo(0, -38); path.lineTo(12, -26);
+            } else if (shown == 0) {
                 path.moveTo(0, 26); path.lineTo(0, -26);
                 path.moveTo(-15, -11); path.lineTo(0, -26); path.lineTo(15, -11);
             } else {
-                float sign = scene == 1 ? -1 : 1;
+                float sign = shown == 1 ? -1 : 1;
                 path.moveTo(0, 26); path.lineTo(0, 0);
                 path.quadTo(0, -10, sign * 12, -10); path.lineTo(sign * 28, -10);
                 path.moveTo(sign * 14, -24); path.lineTo(sign * 28, -10); path.lineTo(sign * 14, 4);
             }
             c.drawPath(path, p); c.restore();
-            text(c, dist[scene], 706, 166, 46, white, Paint.Align.LEFT);
-            text(c, street[scene], 706, 203, 24, white, Paint.Align.LEFT);
+            text(c, dist[shown], 706, 166, 46, white, Paint.Align.LEFT);
+            text(c, street[shown], 706, 203, 24, white, Paint.Align.LEFT);
             fill(0xffef4545); c.drawCircle(102, 305, 31, p);
             fill(Color.WHITE); c.drawCircle(102, 305, 23, p);
             text(c, "50", 102, 315, 27, Color.BLACK, Paint.Align.CENTER);
-            text(c, String.valueOf(speed[scene]), 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
+            text(c, String.valueOf(speed[shown]), 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
             text(c, "km/h", 188, 352, 21, LIGHT, Paint.Align.CENTER);
             text(c, "12 km", 345, 389, 25, Color.WHITE, Paint.Align.CENTER);
             text(c, "18 min", 480, 389, 25, Color.WHITE, Paint.Align.CENTER);

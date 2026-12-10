@@ -617,7 +617,8 @@ public class MainActivity extends AppCompatActivity {
                 title.setMinHeight(dp(38));
                 title.setLetterSpacing(.015f);
                 tile.addView(title);
-                View preview = new View(this) {
+                View preview = choice < 2 && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC))
+                        ? new Hud3dDemoView(this, false, choice == MAP_SPEED) : new View(this) {
                     final android.graphics.Paint paint = new android.graphics.Paint(3);
                     @Override protected void onDraw(android.graphics.Canvas c) {
                         super.onDraw(c);
@@ -626,19 +627,7 @@ public class MainActivity extends AppCompatActivity {
                         paint.setShader(new android.graphics.LinearGradient(0,0,160,100,0xff192b40,0xff0b111a,android.graphics.Shader.TileMode.CLAMP));
                         c.drawRoundRect(0,0,160,100,10,10,paint);
                         paint.setShader(null);
-                        if (choice < 2 && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC))) {
-                            float cx = choice == 1 ? 54 : 80;
-                            paint.setColor(Color.BLACK); c.drawRoundRect(0,0,160,100,10,10,paint);
-                            android.graphics.Path road = new android.graphics.Path();
-                            road.moveTo(cx-37,94); road.lineTo(cx-5,10); road.lineTo(cx+5,10); road.lineTo(cx+37,94); road.close();
-                            paint.setColor(0xff10263b); c.drawPath(road,paint);
-                            paint.setColor(0xff8cb8d8); paint.setStrokeWidth(1.5f);
-                            c.drawLine(cx-37,94,cx-5,10,paint); c.drawLine(cx+37,94,cx+5,10,paint);
-                            paint.setColor(0xff28baff); paint.setStrokeWidth(4); c.drawLine(cx,88,cx,10,paint);
-                            android.graphics.Path marker = new android.graphics.Path();
-                            marker.moveTo(cx,62); marker.lineTo(cx-10,81); marker.lineTo(cx,76); marker.lineTo(cx+10,81); marker.close();
-                            paint.setColor(Color.WHITE); c.drawPath(marker,paint);
-                        } else if (choice < 2) {
+                        if (choice < 2) {
                             paint.setColor(0xff354b61); paint.setStrokeWidth(4);
                             c.drawLine(0,20,100,75,paint); c.drawLine(20,100,90,0,paint);
                             c.drawLine(0,75,100,40,paint);
@@ -819,7 +808,7 @@ public class MainActivity extends AppCompatActivity {
     private void showNavigationDisplayPicker(boolean firstRun) {
         if (dialog != null) dialog.dismiss();
         LinearLayout content = newDialogContent("DISPLAY / NAVIGATION", "Navigationsdarstellung",
-                "Wähle deine bevorzugte Ansicht. Die Auswahl bleibt gespeichert und ist in den Einstellungen änderbar. 3D erscheint im normalen Kartenbereich im Stand. Bei Bewegung oder unsicherem GPS bleibt die klassische Karte sichtbar.");
+                "Wähle deine bevorzugte Ansicht. Die Auswahl bleibt gespeichert und ist in den Einstellungen änderbar. 3D erscheint im normalen HUD im Stand. Bei Bewegung oder unsicherem GPS pausiert die 3D-Vorschau, ohne zur 2D-Karte zu wechseln.");
         for (String value : new String[]{NAV_CLASSIC, NAV_3D}) {
             boolean three = NAV_3D.equals(value);
             LinearLayout tile = new LinearLayout(this);
@@ -898,21 +887,42 @@ public class MainActivity extends AppCompatActivity {
 
     // The existing HUD, route engine, speed panel and assistant remain the
     // owners of the session. 3D is a passive, parked-only visualization layer.
+    private boolean selected3d() {
+        return prefs != null && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC))
+                && mode != SPEED;
+    }
+
     private void updateEmbedded3d() {
-        boolean selected = prefs != null && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC));
-        boolean eligible = selected && stage == HUD && mode != SPEED && resumed
-                && canChangeMode() && latestFix != null && latestFix.hasSpeed()
+        if (!selected3d() || stage != HUD) {
+            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+            return;
+        }
+        // Keep the selected surface mounted even while GPS or routing is unavailable.
+        // Never substitute a different display mode on a GPS fluctuation.
+        if (embedded3d == null) {
+            embedded3d = new Hud3dDemoView(this, false, mode == MAP_SPEED);
+            embedded3d.setEmbeddedPreview(true);
+            ((FrameLayout) mapPanel).addView(embedded3d, new FrameLayout.LayoutParams(-1, -1));
+        }
+        embedded3d.setVisibility(View.VISIBLE);
+        if (!wakePanelVisible() || !wakeInMapArea) embedded3d.bringToFront();
+        else wakeAssistantPanel.bringToFront();
+        boolean parked = resumed && canChangeMode() && latestFix != null && latestFix.hasSpeed()
                 && latestFix.getSpeed() == 0f && latestFix.hasAccuracy()
                 && Float.isFinite(latestFix.getAccuracy()) && latestFix.getAccuracy() > 0
-                && latestFix.getAccuracy() <= 15 && route != null && !routePending && !offRoute
-                && mapSceneReady && !isRouteOverview();
-        if (!eligible || voiceGuidance == null) {
-            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+                && latestFix.getAccuracy() <= 15;
+        if (!parked) {
+            embedded3d.setPreviewStatus(latestFix != null && latestFix.hasSpeed()
+                    && latestFix.getSpeed() > 0f ? "3D-Vorschau nur im Stand" : "Warte auf zuverlässiges GPS im Stand");
+            return;
+        }
+        if (route == null || routePending || offRoute || voiceGuidance == null) {
+            embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
             return;
         }
         double fraction = voiceGuidance.remainingFraction(latestFix);
         if (!Double.isFinite(fraction)) {
-            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+            embedded3d.setPreviewStatus("GPS-Position auf Route wird geprüft …");
             return;
         }
         if (embedded3dSource != route) {
@@ -926,23 +936,13 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (embedded3dGeometry == null) {
-            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+            embedded3d.setPreviewStatus("HERE-Geometrie nicht verfügbar");
             return;
         }
-        FrameLayout container = findViewById(R.id.map_container);
-        if (embedded3d == null) {
-            // mapPanel mirrors its children already; no second mirror transform.
-            embedded3d = new Hud3dDemoView(this, false, false);
-            embedded3d.setEmbeddedPreview(true);
-            container.addView(embedded3d, new FrameLayout.LayoutParams(-1, -1));
-        }
+        Integer limit = mode == MAP_SPEED ? speedLimitProvider.findLimit(latestFix) : null;
+        embedded3d.setPreviewReadouts("0", limit);
         embedded3d.setRoutePreview(embedded3dGeometry,
                 embedded3dGeometry.length * Math.max(0, Math.min(1, 1 - fraction)));
-        embedded3d.setVisibility(View.VISIBLE);
-        // Keep the conventional HERE map underneath; it is the immediate fallback.
-        embedded3d.bringToFront();
-        if (detailManeuver != null) detailManeuver.setVisibility(View.GONE);
-        if (detailRemaining != null) detailRemaining.setVisibility(View.GONE);
     }
 
     private void showMapStylePicker() {
@@ -1873,7 +1873,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void resetNavigationTracking() {
-        if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+        if (embedded3d != null) embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
         embedded3dSource = null;
         embedded3dGeometry = null;
         routeVertices = java.util.Collections.emptyList();
@@ -1912,7 +1912,7 @@ public class MainActivity extends AppCompatActivity {
     private void showRouteStatus() {
         TextView message = findViewById(R.id.map_message);
         if (route != null && (offRoute || routePending)) {
-            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+            if (embedded3d != null) embedded3d.setPreviewStatus("Route wird neu berechnet …");
             message.setText(routePending ? "Route wird neu berechnet …"
                     : "Route nicht aktuell · Neuberechnung ausstehend");
             message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -2028,7 +2028,7 @@ public class MainActivity extends AppCompatActivity {
             showRouteStatus();
             // Show the complete route for three seconds only when stationary.
             // Movement skips the preview rather than delaying location tracking.
-            if (showOverview && latestFix != null && latestFix.getSpeed() == 0f) {
+            if (!selected3d() && showOverview && latestFix != null && latestFix.getSpeed() == 0f) {
                 startRouteOverview(map, result);
             }
             followPosition();
@@ -2246,7 +2246,7 @@ public class MainActivity extends AppCompatActivity {
         }
         if (inHud) {
             mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
-            speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
+            speedPanel.setVisibility(showsSpeed() && !selected3d() ? View.VISIBLE : View.GONE);
         }
         updateVisualMotion();
         boolean stopped = !visualDriving;
@@ -2260,7 +2260,7 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         lastChromeStopped = inHud ? stopped : null;
-        boolean summaryVisible = inHud && mode != SPEED && route != null && stopped && cleanMap();
+        boolean summaryVisible = inHud && !selected3d() && mode != SPEED && route != null && stopped && cleanMap();
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
@@ -2295,7 +2295,7 @@ public class MainActivity extends AppCompatActivity {
         }
         mapSceneReady = false;
         if (embedded3d != null) {
-            ((FrameLayout) findViewById(R.id.map_container)).removeView(embedded3d);
+            ((FrameLayout) mapPanel).removeView(embedded3d);
             embedded3d = null;
         }
         embedded3dSource = null;
@@ -2393,7 +2393,7 @@ public class MainActivity extends AppCompatActivity {
         speedLimitLabel.setText(mode == SPEED ? "Tempolimit (keine Kartendaten)" : "Kartenlimit (Test)");
         renderSpeedLimit(null);
         mapPanel.setVisibility(mode == SPEED ? View.GONE : View.VISIBLE);
-        speedPanel.setVisibility(showsSpeed() ? View.VISIBLE : View.GONE);
+        speedPanel.setVisibility(showsSpeed() && !selected3d() ? View.VISIBLE : View.GONE);
         renderMapPreview();
         updateModeButton();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2698,7 +2698,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onPause() {
         resumed = false;
-        if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+        if (embedded3d != null) embedded3d.setPreviewStatus("3D-Vorschau pausiert");
         releaseDnd();
         finishDestinationAssistant(false);
         stopWakeTest();

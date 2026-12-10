@@ -32,6 +32,14 @@ public final class Hud3dDemoView extends View {
     private final boolean full;
     private HudRoutePreview previewRoute;
     private boolean embeddedPreview;
+    private String previewStatus = "Warte auf HERE-Route …", previewSpeed = "—";
+    private Integer previewLimit;
+    void setPreviewStatus(String status) {
+        previewRoute = null; previewStatus = status; previewSpeed = "—"; previewLimit = null; invalidate();
+    }
+    void setPreviewReadouts(String speed, Integer limit) {
+        previewSpeed = speed; previewLimit = limit; invalidate();
+    }
     void setEmbeddedPreview(boolean value) {
         embeddedPreview = value;
         setContentDescription(value ? "HERE-Routenvorschau im Stand" : "Simulierte 3D-Navigation");
@@ -39,7 +47,7 @@ public final class Hud3dDemoView extends View {
     }
     private double previewAt;
     void setRoutePreview(HudRoutePreview route, double at) {
-        previewRoute = route; previewAt = at; invalidate();
+        previewRoute = route; previewAt = at; previewStatus = null; invalidate();
     }
     private boolean mirrored;
     private int scene;
@@ -215,49 +223,78 @@ public final class Hud3dDemoView extends View {
         drawRoute(c);
     }
 
-    private void drawHerePreview(Canvas c) {
-        // Only the known route centerline is rendered; no guessed lane widths or branches.
-        count = previewRoute.sample(previewAt, xs, zs);
-        c.save(); c.clipRect(36, 30, 620, 340);
+    private void drawPositionArrow(Canvas c) {
+        // White position arrow on a blue halo. Same mirror transform for every element.
         path.reset();
-        boolean started = false;
-        for (int i=0; i<count; i++) {
-            // Clip geometry behind the virtual camera instead of projecting it as a fictitious road.
-            if (zs[i] < 0f) { started=false; continue; }
-            float x=projectX(xs[i],zs[i]), y=projectY(zs[i]);
-            if (!started) { path.moveTo(x,y); started=true; } else path.lineTo(x,y);
-        }
-        stroke(0xff092e4c, 20f, null); c.drawPath(path,p);
-        stroke(0xff116da7, 11f, null); c.drawPath(path,p);
-        stroke(BLUE, 6f, route); c.drawPath(path,p);
+        path.moveTo(420, 257); path.lineTo(389, 306);
+        path.lineTo(420, 294); path.lineTo(451, 306); path.close();
+        stroke(0xff06253e, 22f, null); c.drawPath(path, p);
+        stroke(0xff0b5489, 12f, null); c.drawPath(path, p);
+        stroke(0xff24b9ff, 5f, null); c.drawPath(path, p);
+        fill(Color.WHITE); c.drawPath(path, p);
+    }
+
+    private void drawHerePreview(Canvas c) {
+        // Reuse the approved V3 surface, ribbon, perspective and marker.
+        // The width is a graphic style, not measured road or lane geometry.
+        count = previewRoute.sample(previewAt, xs, zs);
+        // Keep the visible forward part; do not manufacture unseen road branches.
+        for (int i=1;i<count;i++) if (zs[i]<0f) { count=i; break; }
+        c.save(); c.clipRect(220, 25, 621, 340);
+        if (count>=2) { drawRoad(c); drawRoute(c); }
         c.restore();
-        path.reset(); path.moveTo(CX, 287); path.lineTo(CX-27, 331);
-        path.lineTo(CX, 320); path.lineTo(CX+27,331); path.close();
-        stroke(0xff0b5489, 12f, null); c.drawPath(path,p);
-        stroke(BLUE, 5f, null); c.drawPath(path,p);
-        fill(Color.WHITE); c.drawPath(path,p);
+        drawPositionArrow(c);
         HudRoutePreview.Instruction next=previewRoute.next(previewAt);
-        text(c, embeddedPreview ? "3D · IM STAND" : "ROUTENVORSCHAU", 650, 73, 19, LIGHT, Paint.Align.LEFT);
         if(next!=null) {
-            text(c,HudRoutePreview.distanceText(Math.max(0,next.at-previewAt)),650,130,44,Color.WHITE,Paint.Align.LEFT);
-            // Wrap real HERE instructions rather than inventing street or exit names.
+            int shown=next.action.contains("ROUNDABOUT")?3:next.action.contains("LEFT")?1:next.action.contains("RIGHT")?2:0;
+            c.save(); c.translate(650,168);
+            stroke(Color.WHITE,7f,null); path.reset();
+            if(shown==3) {
+                c.drawArc(-23,-23,23,23,90,-285,false,p);
+                path.moveTo(-13,-20); path.lineTo(-22,-29); path.lineTo(-30,-18);
+            } else if (shown==1 || shown==2) {
+                float sign=shown==1?-1:1;
+                path.moveTo(0,26);path.lineTo(0,0);
+                path.quadTo(0,-10,sign*12,-10);path.lineTo(sign*28,-10);
+                path.moveTo(sign*14,-24);path.lineTo(sign*28,-10);path.lineTo(sign*14,4);
+            } else {
+                path.moveTo(0,26);path.lineTo(0,-26);
+                path.moveTo(-15,-11);path.lineTo(0,-26);path.lineTo(15,-11);
+            }
+            c.drawPath(path,p);c.restore();
+            text(c,HudRoutePreview.distanceText(Math.max(0,next.at-previewAt)),706,166,46,Color.WHITE,Paint.Align.LEFT);
             String[] words=next.text.split("\\s+");
             String line=""; int row=0;
             for(String word:words) {
                 String candidate=line.isEmpty()?word:line+" "+word;
-                p.setTypeface(font);p.setTextSize(20);
-                if(p.measureText(candidate)>270 && !line.isEmpty()) {
-                    text(c,line,650,168+row*25,20,Color.WHITE,Paint.Align.LEFT);
-                    row++;line=word;
-                    if(row==5) break;
+                p.setTypeface(font);p.setTextSize(24);
+                if(p.measureText(candidate)>235 && !line.isEmpty()) {
+                    text(c,line,706,203+row*27,24,Color.WHITE,Paint.Align.LEFT);
+                    row++;line=word;if(row==4)break;
                 } else line=candidate;
             }
-            if(row<5&&!line.isEmpty()) text(c,line,650,168+row*25,20,Color.WHITE,Paint.Align.LEFT);
-        } else text(c,"Ziel erreicht",650,130,28,Color.WHITE,Paint.Align.LEFT);
+            if(row<4&&!line.isEmpty())text(c,line,706,203+row*27,24,Color.WHITE,Paint.Align.LEFT);
+        } else text(c,"Keine weiteren Manöver",650,166,21,Color.WHITE,Paint.Align.LEFT);
+        if(full) {
+            if(previewLimit!=null && previewLimit>0) {
+                fill(0xffef4545);c.drawCircle(102,305,31,p);
+                fill(Color.WHITE);c.drawCircle(102,305,23,p);
+                text(c,String.valueOf(previewLimit),102,315,27,Color.BLACK,Paint.Align.CENTER);
+            } else if(previewLimit!=null && previewLimit==RouteSpeedLimitProvider.UNLIMITED) {
+                fill(Color.WHITE);c.drawCircle(102,305,28,p);
+                stroke(Color.BLACK,4f,null); c.drawLine(87,318,117,292,p);
+            } else text(c,"—",102,315,27,Color.WHITE,Paint.Align.CENTER);
+            text(c,previewSpeed,188,325,73,Color.WHITE,Paint.Align.CENTER);
+            text(c,"km/h",188,352,21,LIGHT,Paint.Align.CENTER);
+        }
         double remaining=Math.max(0,previewRoute.length-previewAt);
         long minutes=Math.round(previewRoute.durationSeconds*remaining/Math.max(1,previewRoute.length)/60.0);
-        text(c,HudRoutePreview.distanceText(remaining)+"  ·  ca. "+minutes+" min",480,389,25,Color.WHITE,Paint.Align.CENTER);
-        text(c,embeddedPreview ? "VORSCHAU" : "SIMULATION",120,325,20,LIGHT,Paint.Align.CENTER);
+        String eta=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.GERMANY).format(new java.util.Date(System.currentTimeMillis()+minutes*60000L));
+        text(c,HudRoutePreview.distanceText(remaining),345,389,25,Color.WHITE,Paint.Align.CENTER);
+        text(c,"≈ "+minutes+" min",480,389,25,Color.WHITE,Paint.Align.CENTER);
+        text(c,eta,615,389,25,Color.WHITE,Paint.Align.CENTER);
+        fill(0xff56bfff);c.drawCircle(414,381,2.8f,p);c.drawCircle(549,381,2.8f,p);
+        text(c,"3D · VORSCHAU IM STAND",480,35,17,LIGHT,Paint.Align.CENTER);
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -272,6 +309,11 @@ public final class Hud3dDemoView extends View {
 
         // Separate scene opacity from the black background; never illuminate the whole glass.
         int layer = c.saveLayerAlpha(0, 0, W, H, Math.round(entrance * 255f));
+        if (embeddedPreview && previewRoute == null) {
+            text(c,"3D HUD · STANDVORSCHAU",480,142,24,LIGHT,Paint.Align.CENTER);
+            text(c,previewStatus == null ? "HERE-Route wird geprüft …" : previewStatus,480,220,32,Color.WHITE,Paint.Align.CENTER);
+            c.restoreToCount(layer); c.restore(); return;
+        }
         if (previewRoute != null) {
             drawHerePreview(c);
             c.restoreToCount(layer); c.restore(); return;
@@ -289,14 +331,7 @@ public final class Hud3dDemoView extends View {
             c.restoreToCount(roundLayer);
         }
 
-        // White position arrow on a blue halo. Same mirror transform for every element.
-        path.reset();
-        path.moveTo(420, 257); path.lineTo(389, 306);
-        path.lineTo(420, 294); path.lineTo(451, 306); path.close();
-        stroke(0xff06253e, 22f, null); c.drawPath(path, p);
-        stroke(0xff0b5489, 12f, null); c.drawPath(path, p);
-        stroke(0xff24b9ff, 5f, null); c.drawPath(path, p);
-        fill(Color.WHITE); c.drawPath(path, p);
+        drawPositionArrow(c);
 
         if (full) {
             String[] dist = {"1,2 km", "300 m", "200 m", "150 m"};

@@ -28,6 +28,10 @@
         <meta-data android:name="visionhud.HERE_ACCESS_KEY_SECRET"
             android:value="${HERE_ACCESS_KEY_SECRET}" />
         <activity
+            android:name=".HudRouteDemoActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">

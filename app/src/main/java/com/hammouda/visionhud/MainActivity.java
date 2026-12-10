@@ -60,6 +60,8 @@ public class MainActivity extends AppCompatActivity {
     private static final String ALWAYS_MIRROR = "always_mirror";
     private static final String DND_OPT_IN = "dnd_opt_in";
     private static final String MAP_DETAIL_MODE = "map_detail_mode";
+    private static final String NAV_DISPLAY = "navigation_display";
+    private static final String NAV_CLASSIC = "classic", NAV_3D = "3d";
 
     private final java.util.List<Place> parkedResults = new java.util.ArrayList<>();
     private int parkedResultPage;
@@ -74,7 +76,7 @@ public class MainActivity extends AppCompatActivity {
     private static final int MAP = 0, MAP_SPEED = 1, SPEED = 2;
     private static final int ASK_BRIGHTNESS = 0, ASK_DEFAULT_MIRROR = 1,
             ASK_SESSION_MIRROR = 2, CHOOSE_MODE = 3, HUD = 4, ASK_ORIENTATION = 5, SEARCH_DESTINATION = 6,
-            ASK_SPEED_LIMIT = 7, CHOOSE_MAP_STYLE = 8;
+            ASK_SPEED_LIMIT = 7, CHOOSE_MAP_STYLE = 8, CHOOSE_NAV_DISPLAY = 9, HUD_3D_DEMO = 10;
     private static final long FIX_TIMEOUT_MS = 5000;
 
     private SharedPreferences prefs;
@@ -363,6 +365,7 @@ public class MainActivity extends AppCompatActivity {
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
         if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
         else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
+        else if (!prefs.contains(NAV_DISPLAY)) stage = CHOOSE_NAV_DISPLAY;
         else stage = CHOOSE_MODE;
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         renderStage();
@@ -407,6 +410,12 @@ public class MainActivity extends AppCompatActivity {
             case ASK_ORIENTATION:
                 ask("Querformat", "Möchtest du für das volle VisionHUD-Erlebnis das Querformat aktivieren?",
                         () -> selectOrientation(true), () -> selectOrientation(false));
+                break;
+            case CHOOSE_NAV_DISPLAY:
+                showNavigationDisplayPicker(true);
+                break;
+            case HUD_3D_DEMO:
+                show3dDemo();
                 break;
             case CHOOSE_MAP_STYLE:
                 showMapStylePicker();
@@ -564,7 +573,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void selectMirror(boolean enabled) {
         mirrored = enabled;
-        stage = CHOOSE_MODE;
+        stage = prefs.contains(NAV_DISPLAY) ? CHOOSE_MODE : CHOOSE_NAV_DISPLAY;
         renderStage();
     }
 
@@ -671,8 +680,12 @@ public class MainActivity extends AppCompatActivity {
                     tile.setOnClickListener(v -> {
                         mode = choice;
                         standaloneSpeedLimit = false;
-                        stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
-                        renderStage();
+                        if (mode != SPEED && NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC))) {
+                            open3dDemo();
+                        } else {
+                            stage = mode == SPEED ? ASK_SPEED_LIMIT : CHOOSE_MAP_STYLE;
+                            renderStage();
+                        }
                     });
                 }
             }
@@ -748,6 +761,12 @@ public class MainActivity extends AppCompatActivity {
     private void showHomeSettings() {
         if (dialog != null) dialog.dismiss();
         LinearLayout content = newDialogContent("SYSTEM", "Einstellungen", "VisionHUD personalisieren");
+        LinearLayout nav = new LinearLayout(this);
+        content.addView(nav);
+        addAction(nav, "Navigationsdarstellung: " + (NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "3D (Demo)" : "Klassisch"), false, () -> showNavigationDisplayPicker(false));
+        LinearLayout demo = new LinearLayout(this);
+        content.addView(demo);
+        addAction(demo, "3D-HUD im Stand ansehen", false, this::open3dDemo);
         for (String key : new String[]{"home", "work"}) {
             LinearLayout row = new LinearLayout(this);
             content.addView(row);
@@ -775,6 +794,86 @@ public class MainActivity extends AppCompatActivity {
         content.addView(actions);
         addAction(actions, "Zurück", true, this::renderStage);
         showCustomDialog(content);
+    }
+
+    private void showNavigationDisplayPicker(boolean firstRun) {
+        if (dialog != null) dialog.dismiss();
+        LinearLayout content = newDialogContent("DISPLAY / NAVIGATION", "Navigationsdarstellung",
+                "Wähle deine bevorzugte Ansicht. Die Auswahl bleibt gespeichert und ist in den Einstellungen änderbar. 3D ist zunächst eine stationäre Simulation.");
+        for (String value : new String[]{NAV_CLASSIC, NAV_3D}) {
+            boolean three = NAV_3D.equals(value);
+            LinearLayout tile = new LinearLayout(this);
+            tile.setOrientation(LinearLayout.VERTICAL);
+            tile.setPadding(dp(12), dp(10), dp(12), dp(10));
+            tile.setBackground(panel(0xff111a26, 12, 0xff4a779e));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.topMargin = dp(12);
+            content.addView(tile, lp);
+            TextView title = label((value.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "✓  " : "")
+                    + (three ? "3D Navigation · Demo" : "Klassische HERE-Karte"), 18, Color.WHITE, "sans-serif-medium");
+            tile.addView(title);
+            if (three) {
+                Hud3dDemoView preview = new Hud3dDemoView(this, false, false);
+                tile.addView(preview, new LinearLayout.LayoutParams(-1, dp(115)));
+            }
+            tile.addView(label(three ? "Perspektivische Route, heller Positionspfeil, klare Manöver"
+                    : "Bisherige Live-Karte mit Clean- und Detailprofil", 13, 0xffc7d2df, "sans-serif"));
+            tile.setFocusable(true);
+            tile.setOnClickListener(v -> {
+                prefs.edit().putString(NAV_DISPLAY, value).apply();
+                if (firstRun) { stage = CHOOSE_MODE; renderStage(); }
+                else showHomeSettings();
+            });
+        }
+        if (!firstRun) {
+            LinearLayout actions = new LinearLayout(this);
+            content.addView(actions);
+            addAction(actions, "Zurück", false, this::showHomeSettings);
+        }
+        showCustomDialog(content);
+    }
+
+    private void open3dDemo() {
+        stopLocation();
+        if (locationManager != null) locationManager.removeUpdates(warmListener);
+        stage = HUD_3D_DEMO;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        renderStage();
+    }
+
+    private void close3dDemo() {
+        if (dialog != null) { dialog.dismiss(); dialog = null; }
+        stage = CHOOSE_MODE;
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        renderStage();
+    }
+
+    private void show3dDemo() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBackgroundColor(Color.BLACK);
+        TextView notice = label("VISIONHUD 3D  /  SIMULATION – NUR IM STAND", 12, Color.WHITE, "sans-serif-medium");
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(dp(8), dp(5), dp(8), dp(5));
+        content.addView(notice);
+        Hud3dDemoView renderer = new Hud3dDemoView(this, mirrored, true);
+        content.addView(renderer, new LinearLayout.LayoutParams(-1, 0, 1f));
+        LinearLayout actions = new LinearLayout(this);
+        content.addView(actions);
+        addAction(actions, "Gerade", false, () -> renderer.setScene(0));
+        addAction(actions, "Links", false, () -> renderer.setScene(1));
+        addAction(actions, "Rechts", false, () -> renderer.setScene(2));
+        addAction(actions, "Kreis", false, () -> renderer.setScene(3));
+        addAction(actions, "Spiegeln", false, () -> renderer.setMirrored(!renderer.isMirrored()));
+        addAction(actions, "Ende", true, this::close3dDemo);
+        dialog = new AlertDialog.Builder(this).setView(content, 0, 0, 0, 0).setCancelable(false).create();
+        dialog.show();
+        Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+            window.setLayout(-1, -1);
+            window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
     }
 
     private void showMapStylePicker() {
@@ -2495,6 +2594,7 @@ public class MainActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        if (stage == HUD_3D_DEMO) return;
         warmLocation();
         if (!hasFineLocation() && !requestingPermission && !prefs.getBoolean("startup_location_asked", false)) {
             prefs.edit().putBoolean("startup_location_asked", true).apply();

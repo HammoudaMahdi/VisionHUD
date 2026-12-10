@@ -234,67 +234,108 @@ public final class Hud3dDemoView extends View {
         fill(Color.WHITE); c.drawPath(path, p);
     }
 
+    // One V3 instrument renderer for both synthetic and HERE data.
+    // The preview supplies values only; typography, positions and paint stay identical.
+    private void drawV3Maneuver(Canvas c, int shown, String distance, String instruction,
+                                int color, boolean genericRoundabout) {
+        c.save(); c.translate(650, 168);
+        stroke(color, 7f, null);
+        path.reset();
+        if (shown == 3) {
+            if (genericRoundabout) {
+                // A generic ring denotes a HERE roundabout maneuver without
+                // implying an exit direction that the data does not establish.
+                c.drawArc(-22, -20, 22, 24, 90, -285, false, p);
+                path.moveTo(-13, -20); path.lineTo(-22, -29); path.lineTo(-30, -18);
+            } else {
+                c.drawArc(-22, -20, 22, 24, 90, -180, false, p);
+                path.moveTo(0, 31); path.lineTo(0, 24);
+                path.moveTo(0, -20); path.lineTo(0, -38);
+                path.moveTo(-12, -26); path.lineTo(0, -38); path.lineTo(12, -26);
+            }
+        } else if (shown == 0) {
+            path.moveTo(0, 26); path.lineTo(0, -26);
+            path.moveTo(-15, -11); path.lineTo(0, -26); path.lineTo(15, -11);
+        } else if (shown == 1 || shown == 2) {
+            float sign = shown == 1 ? -1 : 1;
+            path.moveTo(0, 26); path.lineTo(0, 0);
+            path.quadTo(0, -10, sign * 12, -10); path.lineTo(sign * 28, -10);
+            path.moveTo(sign * 14, -24); path.lineTo(sign * 28, -10); path.lineTo(sign * 14, 4);
+        }
+        c.drawPath(path, p); c.restore();
+        text(c, distance, 706, 166, 46, color, Paint.Align.LEFT);
+        // Keep the V3 first baseline; wrap long real instructions within the panel.
+        String line = ""; int row = 0;
+        p.setTypeface(font); p.setTextSize(24);
+        for (String word : instruction.split("\\s+")) {
+            String candidate = line.isEmpty() ? word : line + " " + word;
+            if (p.measureText(candidate) > 235 && !line.isEmpty()) {
+                text(c, line, 706, 203 + row * 27, 24, color, Paint.Align.LEFT);
+                row++; line = word;
+                if (row == 4) break;
+            } else line = candidate;
+        }
+        if (row < 4 && !line.isEmpty()) {
+            p.setTypeface(font); p.setTextSize(24);
+            String displayed = line;
+            if (p.measureText(displayed) > 235) {
+                int n = p.breakText(displayed, true, 211, null);
+                displayed = displayed.substring(0, n) + "…";
+            }
+            text(c, displayed, 706, 203 + row * 27, 24, color, Paint.Align.LEFT);
+        }
+    }
+
+    private void drawV3Speed(Canvas c, String speed, Integer limit) {
+        if (limit != null && limit > 0) {
+            fill(0xffef4545); c.drawCircle(102, 305, 31, p);
+            fill(Color.WHITE); c.drawCircle(102, 305, 23, p);
+            text(c, String.valueOf(limit), 102, 315, 27, Color.BLACK, Paint.Align.CENTER);
+        } else if (limit != null && limit == RouteSpeedLimitProvider.UNLIMITED) {
+            fill(Color.WHITE); c.drawCircle(102, 305, 28, p);
+            stroke(Color.BLACK, 4f, null); c.drawLine(87, 318, 117, 292, p);
+        } else text(c, "—", 102, 315, 27, Color.WHITE, Paint.Align.CENTER);
+        text(c, speed, 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
+        text(c, "km/h", 188, 352, 21, LIGHT, Paint.Align.CENTER);
+    }
+
+    private void drawV3Summary(Canvas c, String remaining, String duration, String eta) {
+        text(c, remaining, 345, 389, 25, Color.WHITE, Paint.Align.CENTER);
+        text(c, duration, 480, 389, 25, Color.WHITE, Paint.Align.CENTER);
+        text(c, eta, 615, 389, 25, Color.WHITE, Paint.Align.CENTER);
+        fill(0xff56bfff); c.drawCircle(414, 381, 2.8f, p); c.drawCircle(549, 381, 2.8f, p);
+    }
+
     private void drawHerePreview(Canvas c) {
-        // Reuse the approved V3 surface, ribbon, perspective and marker.
-        // The width is a graphic style, not measured road or lane geometry.
+        // Use the identical V3 ground-plane projection, surface and route ribbon.
+        // HERE route vertices replace synthetic points; no fabricated side roads.
         count = previewRoute.sample(previewAt, xs, zs);
-        // Keep the visible forward part; do not manufacture unseen road branches.
-        for (int i=1;i<count;i++) if (zs[i]<0f) { count=i; break; }
-        c.save(); c.clipRect(220, 25, 621, 340);
-        if (count>=2) { drawRoad(c); drawRoute(c); }
+        // Do not project points behind the virtual camera.
+        for (int i = 1; i < count; i++) if (zs[i] < 0f) { count = i; break; }
+        c.save(); c.clipRect(0, 0, W, H);
+        if (count >= 2) { drawRoad(c); drawRoute(c); }
         c.restore();
         drawPositionArrow(c);
-        HudRoutePreview.Instruction next=previewRoute.next(previewAt);
-        if(next!=null) {
-            int shown=next.action.contains("ROUNDABOUT")?3:next.action.contains("LEFT")?1:next.action.contains("RIGHT")?2:0;
-            c.save(); c.translate(650,168);
-            stroke(Color.WHITE,7f,null); path.reset();
-            if(shown==3) {
-                c.drawArc(-23,-23,23,23,90,-285,false,p);
-                path.moveTo(-13,-20); path.lineTo(-22,-29); path.lineTo(-30,-18);
-            } else if (shown==1 || shown==2) {
-                float sign=shown==1?-1:1;
-                path.moveTo(0,26);path.lineTo(0,0);
-                path.quadTo(0,-10,sign*12,-10);path.lineTo(sign*28,-10);
-                path.moveTo(sign*14,-24);path.lineTo(sign*28,-10);path.lineTo(sign*14,4);
-            } else {
-                path.moveTo(0,26);path.lineTo(0,-26);
-                path.moveTo(-15,-11);path.lineTo(0,-26);path.lineTo(15,-11);
-            }
-            c.drawPath(path,p);c.restore();
-            text(c,HudRoutePreview.distanceText(Math.max(0,next.at-previewAt)),706,166,46,Color.WHITE,Paint.Align.LEFT);
-            String[] words=next.text.split("\\s+");
-            String line=""; int row=0;
-            for(String word:words) {
-                String candidate=line.isEmpty()?word:line+" "+word;
-                p.setTypeface(font);p.setTextSize(24);
-                if(p.measureText(candidate)>235 && !line.isEmpty()) {
-                    text(c,line,706,203+row*27,24,Color.WHITE,Paint.Align.LEFT);
-                    row++;line=word;if(row==4)break;
-                } else line=candidate;
-            }
-            if(row<4&&!line.isEmpty())text(c,line,706,203+row*27,24,Color.WHITE,Paint.Align.LEFT);
-        } else text(c,"Keine weiteren Manöver",650,166,21,Color.WHITE,Paint.Align.LEFT);
-        if(full) {
-            if(previewLimit!=null && previewLimit>0) {
-                fill(0xffef4545);c.drawCircle(102,305,31,p);
-                fill(Color.WHITE);c.drawCircle(102,305,23,p);
-                text(c,String.valueOf(previewLimit),102,315,27,Color.BLACK,Paint.Align.CENTER);
-            } else if(previewLimit!=null && previewLimit==RouteSpeedLimitProvider.UNLIMITED) {
-                fill(Color.WHITE);c.drawCircle(102,305,28,p);
-                stroke(Color.BLACK,4f,null); c.drawLine(87,318,117,292,p);
-            } else text(c,"—",102,315,27,Color.WHITE,Paint.Align.CENTER);
-            text(c,previewSpeed,188,325,73,Color.WHITE,Paint.Align.CENTER);
-            text(c,"km/h",188,352,21,LIGHT,Paint.Align.CENTER);
+        HudRoutePreview.Instruction next = previewRoute.next(previewAt);
+        if (next != null) {
+            int shown = next.action.contains("ROUNDABOUT") ? 3
+                    : next.action.contains("LEFT") ? 1
+                    : next.action.contains("RIGHT") ? 2
+                    : next.action.contains("STRAIGHT") || next.action.contains("CONTINUE") ? 0 : -1;
+            drawV3Maneuver(c, shown,
+                    HudRoutePreview.distanceText(Math.max(0, next.at - previewAt)),
+                    next.text, Color.WHITE, true);
+        } else {
+            drawV3Maneuver(c, -1, "", "Keine weiteren Manöver", Color.WHITE, true);
         }
-        double remaining=Math.max(0,previewRoute.length-previewAt);
-        long minutes=Math.round(previewRoute.durationSeconds*remaining/Math.max(1,previewRoute.length)/60.0);
-        String eta=new java.text.SimpleDateFormat("HH:mm",java.util.Locale.GERMANY).format(new java.util.Date(System.currentTimeMillis()+minutes*60000L));
-        text(c,HudRoutePreview.distanceText(remaining),345,389,25,Color.WHITE,Paint.Align.CENTER);
-        text(c,"≈ "+minutes+" min",480,389,25,Color.WHITE,Paint.Align.CENTER);
-        text(c,eta,615,389,25,Color.WHITE,Paint.Align.CENTER);
-        fill(0xff56bfff);c.drawCircle(414,381,2.8f,p);c.drawCircle(549,381,2.8f,p);
-        text(c,"3D · VORSCHAU IM STAND",480,35,17,LIGHT,Paint.Align.CENTER);
+        if (full) drawV3Speed(c, previewSpeed, previewLimit);
+        double remaining = Math.max(0, previewRoute.length - previewAt);
+        long minutes = Math.round(previewRoute.durationSeconds * remaining
+                / Math.max(1, previewRoute.length) / 60.0);
+        String eta = new java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
+                .format(new java.util.Date(System.currentTimeMillis() + minutes * 60000L));
+        drawV3Summary(c, HudRoutePreview.distanceText(remaining), "≈ " + minutes + " min", eta);
+        text(c, "3D · VORSCHAU IM STAND", 480, 35, 17, LIGHT, Paint.Align.CENTER);
     }
 
     @Override protected void onDraw(Canvas c) {
@@ -341,35 +382,9 @@ public final class Hud3dDemoView extends View {
             float fade = labelProgress < .5f ? 1f - smooth(labelProgress * 2f) : smooth((labelProgress - .5f) * 2f);
             int alpha = Math.round(255f * fade);
             int white = Color.argb(alpha, 255, 255, 255);
-            c.save(); c.translate(650, 168);
-            stroke(white, 7f, null);
-            path.reset();
-            if (shown == 3) {
-                c.drawArc(-22, -20, 22, 24, 90, -180, false, p);
-                path.moveTo(0, 31); path.lineTo(0, 24);
-                path.moveTo(0, -20); path.lineTo(0, -38);
-                path.moveTo(-12, -26); path.lineTo(0, -38); path.lineTo(12, -26);
-            } else if (shown == 0) {
-                path.moveTo(0, 26); path.lineTo(0, -26);
-                path.moveTo(-15, -11); path.lineTo(0, -26); path.lineTo(15, -11);
-            } else {
-                float sign = shown == 1 ? -1 : 1;
-                path.moveTo(0, 26); path.lineTo(0, 0);
-                path.quadTo(0, -10, sign * 12, -10); path.lineTo(sign * 28, -10);
-                path.moveTo(sign * 14, -24); path.lineTo(sign * 28, -10); path.lineTo(sign * 14, 4);
-            }
-            c.drawPath(path, p); c.restore();
-            text(c, dist[shown], 706, 166, 46, white, Paint.Align.LEFT);
-            text(c, street[shown], 706, 203, 24, white, Paint.Align.LEFT);
-            fill(0xffef4545); c.drawCircle(102, 305, 31, p);
-            fill(Color.WHITE); c.drawCircle(102, 305, 23, p);
-            text(c, "50", 102, 315, 27, Color.BLACK, Paint.Align.CENTER);
-            text(c, String.valueOf(speed[shown]), 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
-            text(c, "km/h", 188, 352, 21, LIGHT, Paint.Align.CENTER);
-            text(c, "12 km", 345, 389, 25, Color.WHITE, Paint.Align.CENTER);
-            text(c, "18 min", 480, 389, 25, Color.WHITE, Paint.Align.CENTER);
-            text(c, "14:58", 615, 389, 25, Color.WHITE, Paint.Align.CENTER);
-            fill(0xff56bfff); c.drawCircle(414, 381, 2.8f, p); c.drawCircle(549, 381, 2.8f, p);
+            drawV3Maneuver(c, shown, dist[shown], street[shown], white, false);
+            drawV3Speed(c, String.valueOf(speed[shown]), 50);
+            drawV3Summary(c, "12 km", "18 min", "14:58");
         }
         c.restoreToCount(layer);
         c.restore();

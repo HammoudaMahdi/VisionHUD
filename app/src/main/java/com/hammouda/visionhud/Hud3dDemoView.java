@@ -57,6 +57,8 @@ public final class Hud3dDemoView extends View {
     }
     private boolean mirrored;
     private int scene;
+    private static final float ROAD_HALF_WIDTH = 5.6f;
+    private static final float ROUTE_HALF_WIDTH = 1.38f;
     private float bend;
     private float entrance = 1f;
     private ValueAnimator intro;
@@ -81,10 +83,10 @@ public final class Hud3dDemoView extends View {
     public void setMirrored(boolean value) { mirrored = value; invalidate(); }
 
     public void setScene(int value) {
-        if (value < 0 || value > 3 || value == scene) return;
+        if (value < 0 || value > 4 || value == scene) return;
         if (transition != null) transition.cancel();
         final float start = bend, roundStart = roundBlend;
-        final float target = value == 1 ? -1f : value == 2 ? 1f : 0f;
+        final float target = value == 1 ? -1f : (value == 2 || value == 4) ? 1f : 0f;
         final float roundTarget = value == 3 ? 1f : 0f;
         previousScene = labelProgress < .5f ? previousScene : scene;
         scene = value;
@@ -198,13 +200,16 @@ public final class Hud3dDemoView extends View {
         ribbon.close();
     }
     private void drawRoad(Canvas c) {
-        buildRibbon(4.5f);
+        drawRoad(c, ROAD_HALF_WIDTH);
+    }
+    private void drawRoad(Canvas c, float halfWidth) {
+        buildRibbon(halfWidth);
         fill(Color.WHITE); p.setShader(road); c.drawPath(ribbon, p);
         stroke(0xff071b2b, 6f, null); c.drawPath(outlineA, p); c.drawPath(outlineB, p);
         stroke(LIGHT, 2.8f, edge); c.drawPath(outlineA, p); c.drawPath(outlineB, p);
     }
     private void drawRoute(Canvas c) {
-        buildRibbon(1.02f);
+        buildRibbon(ROUTE_HALF_WIDTH);
         stroke(0xff092e4c, 11f, null); c.drawPath(ribbon, p);
         stroke(0xff116da7, 4f, null); c.drawPath(ribbon, p);
         fill(Color.WHITE); p.setShader(route); c.drawPath(ribbon, p);
@@ -214,6 +219,62 @@ public final class Hud3dDemoView extends View {
     private void drawNormal(Canvas c) {
         normalPoints(); drawRoad(c); drawRoute(c);
     }
+    // Synthetic motorway design scene only. Never used as live lane guidance.
+    private void highwayPoints(float offset) {
+        startPoints();
+        for (int i = 0; i <= 72; i++) {
+            float z = 148f * i / 72f;
+            point(offset + 22f * smooth((z - 40f) / 100f), z);
+        }
+    }
+
+    private void drawHighway(Canvas c) {
+        // Three schematic lanes, with the right-hand lane highlighted.
+        highwayPoints(-4.4f);
+        drawRoad(c, 6.6f);
+        for (float offset : new float[]{-6.6f, -2.2f}) {
+            highwayPoints(offset);
+            stroke(0xff7093aa, 2.2f, null);
+            for (int i = 1; i < count; i += 4) {
+                int j = Math.min(count - 1, i + 2);
+                c.drawLine(projectX(xs[i], zs[i]), projectY(zs[i]),
+                        projectX(xs[j], zs[j]), projectY(zs[j]), p);
+            }
+        }
+        highwayPoints(0f); drawRoute(c);
+        for (int lane = 0; lane < 3; lane++) {
+            float x = projectX(-8.8f + lane * 4.4f, 16f);
+            float y = projectY(16f);
+            drawLaneArrow(c, x, y, lane == 2);
+        }
+        drawGuidePanel(c, 262, 42, 155, "Geradeaus", "↑", false);
+        drawGuidePanel(c, 426, 42, 161, "Ausfahrt 12", "↗", true);
+    }
+
+    private void drawLaneArrow(Canvas c, float x, float y, boolean selected) {
+        c.save(); c.translate(x, y);
+        int color = selected ? 0xffd6f5ff : 0xff728293;
+        stroke(color, selected ? 5.5f : 4f, null);
+        path.reset();
+        path.moveTo(0, 15); path.lineTo(0, -2);
+        if (selected) { path.lineTo(11, -15); path.moveTo(-2, -15); path.lineTo(11, -15); path.lineTo(11, -2); }
+        else { path.lineTo(0, -15); path.moveTo(-8, -6); path.lineTo(0, -15); path.lineTo(8, -6); }
+        c.drawPath(path, p); c.restore();
+    }
+
+    private void drawGuidePanel(Canvas c, float x, float y, float width, String name,
+                                String arrow, boolean selected) {
+        int color = selected ? 0xff8fe9ff : 0xff7897b5;
+        if (selected) {
+            stroke(0xff153d59, 9f, null);
+            c.drawRoundRect(x, y, x + width, y + 67, 7, 7, p);
+        }
+        fill(0xff102b50); c.drawRoundRect(x, y, x + width, y + 67, 7, 7, p);
+        stroke(color, 2.5f, null); c.drawRoundRect(x, y, x + width, y + 67, 7, 7, p);
+        text(c, name, x + width / 2, y + 25, 19, Color.WHITE, Paint.Align.CENTER);
+        text(c, arrow, x + width / 2, y + 54, 29, color, Paint.Align.CENTER);
+    }
+
     private void drawRoundabout(Canvas c) {
         // Neutral exits first; the roundabout and chosen route are a single ground-plane scene.
         startPoints(); linePoints(-29f, RING_Z, -RING_R, RING_Z, 12); drawRoad(c);
@@ -244,8 +305,8 @@ public final class Hud3dDemoView extends View {
     // The preview supplies values only; typography, positions and paint stay identical.
     private void drawV3Maneuver(Canvas c, int shown, String distance, String instruction,
                                 int color, boolean genericRoundabout) {
-        c.save(); c.translate(650, 168);
-        stroke(color, 7f, null);
+        c.save(); c.translate(643, 165); c.scale(1.19f, 1.19f);
+        stroke(color, 7.5f, null);
         path.reset();
         if (shown == 3) {
             if (genericRoundabout) {
@@ -269,40 +330,44 @@ public final class Hud3dDemoView extends View {
             path.moveTo(sign * 14, -24); path.lineTo(sign * 28, -10); path.lineTo(sign * 14, 4);
         }
         c.drawPath(path, p); c.restore();
-        text(c, distance, 706, 166, 46, color, Paint.Align.LEFT);
+        float distanceSize = 55f;
+        p.setTypeface(font); p.setTextSize(distanceSize);
+        if (p.measureText(distance) > 250f) distanceSize *= 250f / p.measureText(distance);
+        text(c, distance, 700, 166, distanceSize, color, Paint.Align.LEFT);
         // Keep the V3 first baseline; wrap long real instructions within the panel.
         String line = ""; int row = 0;
-        p.setTypeface(font); p.setTextSize(24);
+        p.setTypeface(font); p.setTextSize(29);
         for (String word : instruction.split("\\s+")) {
             String candidate = line.isEmpty() ? word : line + " " + word;
-            if (p.measureText(candidate) > 235 && !line.isEmpty()) {
-                text(c, line, 706, 203 + row * 27, 24, color, Paint.Align.LEFT);
+            if (p.measureText(candidate) > 250 && !line.isEmpty()) {
+                drawManeuverLine(c, line, row, color);
                 row++; line = word;
-                if (row == 4) break;
+                if (row == 3) break;
             } else line = candidate;
         }
-        if (row < 4 && !line.isEmpty()) {
-            p.setTypeface(font); p.setTextSize(24);
-            String displayed = line;
-            if (p.measureText(displayed) > 235) {
-                int n = p.breakText(displayed, true, 211, null);
-                displayed = displayed.substring(0, n) + "…";
-            }
-            text(c, displayed, 706, 203 + row * 27, 24, color, Paint.Align.LEFT);
+        if (row < 3 && !line.isEmpty()) drawManeuverLine(c, line, row, color);
+    }
+
+    private void drawManeuverLine(Canvas c, String line, int row, int color) {
+        p.setTypeface(font); p.setTextSize(29);
+        if (p.measureText(line) > 250f) {
+            int n = p.breakText(line, true, 221f, null);
+            line = line.substring(0, n) + "…";
         }
+        text(c, line, 700, 207 + row * 34, 29, color, Paint.Align.LEFT);
     }
 
     private void drawV3Speed(Canvas c, String speed, Integer limit) {
         if (limit != null && limit > 0) {
-            fill(0xffef4545); c.drawCircle(102, 305, 31, p);
-            fill(Color.WHITE); c.drawCircle(102, 305, 23, p);
-            text(c, String.valueOf(limit), 102, 315, 27, Color.BLACK, Paint.Align.CENTER);
+            fill(0xffef4545); c.drawCircle(145, 202, 31, p);
+            fill(Color.WHITE); c.drawCircle(145, 202, 23, p);
+            text(c, String.valueOf(limit), 145, 212, 27, Color.BLACK, Paint.Align.CENTER);
         } else if (limit != null && limit == RouteSpeedLimitProvider.UNLIMITED) {
-            fill(Color.WHITE); c.drawCircle(102, 305, 28, p);
-            stroke(Color.BLACK, 4f, null); c.drawLine(87, 318, 117, 292, p);
-        } else text(c, "—", 102, 315, 27, Color.WHITE, Paint.Align.CENTER);
-        text(c, speed, 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
-        text(c, "km/h", 188, 352, 21, LIGHT, Paint.Align.CENTER);
+            fill(Color.WHITE); c.drawCircle(145, 202, 28, p);
+            stroke(Color.BLACK, 4f, null); c.drawLine(130, 215, 160, 189, p);
+        } else text(c, "—", 145, 212, 27, Color.WHITE, Paint.Align.CENTER);
+        text(c, speed, 145, 327, 99, Color.WHITE, Paint.Align.CENTER);
+        text(c, "km/h", 145, 360, 24, LIGHT, Paint.Align.CENTER);
     }
 
     private void drawV3Summary(Canvas c, String remaining, String duration, String eta) {
@@ -328,6 +393,12 @@ public final class Hud3dDemoView extends View {
                     : next.action.contains("LEFT") ? 1
                     : next.action.contains("RIGHT") ? 2
                     : next.action.contains("STRAIGHT") || next.action.contains("CONTINUE") ? 0 : -1;
+            // An exit panel is an instruction from HERE, not a reconstruction of a physical sign.
+            // No lane count, lane assignment or exit number is invented for real routes.
+            if (routeDemoPlayback && next.action.contains("EXIT")
+                    && !next.action.contains("ROUNDABOUT") && next.at - previewAt <= 1200) {
+                drawGuidePanel(c, 330, 48, 190, "HERE · Ausfahrt", shown == 1 ? "↖" : shown == 2 ? "↗" : "↑", true);
+            }
             drawV3Maneuver(c, shown,
                     HudRoutePreview.distanceText(Math.max(0, next.at - previewAt)),
                     next.text, Color.WHITE, true);
@@ -369,7 +440,7 @@ public final class Hud3dDemoView extends View {
         // is introduced with a smooth crossfade and modest perspective expansion.
         if (roundBlend < .999f) {
             int normalLayer = c.saveLayerAlpha(0, 0, W, H, Math.round(255f * (1f - roundBlend)));
-            drawNormal(c);
+            if (scene == 4) drawHighway(c); else drawNormal(c);
             c.restoreToCount(normalLayer);
         }
         if (roundBlend > .001f) {
@@ -381,16 +452,17 @@ public final class Hud3dDemoView extends View {
         drawPositionArrow(c);
 
         if (full) {
-            String[] dist = {"1,2 km", "300 m", "200 m", "150 m"};
-            String[] street = {"Geradeaus", "Hauptstraße", "Bahnhofstraße", "2. Ausfahrt"};
-            int[] speed = {48, 42, 38, 28};
+            String[] dist = {"1,2 km", "300 m", "200 m", "150 m", "1,0 km"};
+            String[] street = {"Geradeaus", "Hauptstraße", "Bahnhofstraße", "2. Ausfahrt", "Ausfahrt 12"};
+            int[] speed = {48, 42, 38, 28, 108};
             int shown = labelProgress < .5f ? previousScene : scene;
             float fade = labelProgress < .5f ? 1f - smooth(labelProgress * 2f) : smooth((labelProgress - .5f) * 2f);
             int alpha = Math.round(255f * fade);
             int white = Color.argb(alpha, 255, 255, 255);
-            drawV3Maneuver(c, shown, dist[shown], street[shown], white, false);
-            drawV3Speed(c, String.valueOf(speed[shown]), 50);
+            drawV3Maneuver(c, shown == 4 ? 2 : shown, dist[shown], street[shown], white, false);
+            drawV3Speed(c, String.valueOf(speed[shown]), shown == 4 ? 100 : 50);
             drawV3Summary(c, "12 km", "18 min", "14:58");
+            if (scene == 4) text(c, "DEMO · BEISPIELSPUREN", 480, 24, 16, LIGHT, Paint.Align.CENTER);
         }
         c.restoreToCount(layer);
         c.restore();

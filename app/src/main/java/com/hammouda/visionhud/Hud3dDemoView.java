@@ -14,23 +14,26 @@ import android.view.animation.AccelerateDecelerateInterpolator;
 
 /** Stationary, synthetic HUD design prototype. No live position or road registration. */
 public final class Hud3dDemoView extends View {
-    private static final int BLUE = 0xff16a5ff;
-    private static final int LIGHT = 0xffbcefff;
+    private static final int BLUE = 0xff28baff;
+    private static final int LIGHT = 0xffd6f5ff;
     private static final float W = 960f, H = 420f;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final Path path = new Path();
+    private final Path ribbon = new Path();
     private final boolean full;
     private boolean mirrored;
     private int scene;
     private float bend, opacity = 1f;
+    private float entrance = 1f;
+    private ValueAnimator intro;
     private ValueAnimator transition;
     private final Typeface font = Typeface.create("sans-serif-medium", Typeface.NORMAL);
     private final LinearGradient road = new LinearGradient(0, 60, 0, 320,
-            new int[]{0xff000000, 0xff06243b, 0xff123e64}, null, Shader.TileMode.CLAMP);
+            new int[]{0xff000000, 0xff03101d, 0xff0a2136}, new float[]{0f, .52f, 1f}, Shader.TileMode.CLAMP);
     private final LinearGradient edge = new LinearGradient(0, 30, 0, 330,
-            new int[]{0xff10263a, 0xff69bfff, LIGHT}, null, Shader.TileMode.CLAMP);
+            new int[]{0xff071a2a, 0xff4697d3, LIGHT}, new float[]{0f, .48f, 1f}, Shader.TileMode.CLAMP);
     private final LinearGradient route = new LinearGradient(0, 40, 0, 330,
-            new int[]{0xff144e87, BLUE, 0xff80dfff}, null, Shader.TileMode.CLAMP);
+            new int[]{0xff1a68b7, BLUE, 0xff8fe9ff}, new float[]{0f, .50f, 1f}, Shader.TileMode.CLAMP);
 
     public Hud3dDemoView(Context context, boolean mirrored, boolean full) {
         super(context);
@@ -50,18 +53,32 @@ public final class Hud3dDemoView extends View {
         final float target = value == 1 ? -1f : value == 2 ? 1f : 0f;
         scene = value;
         transition = ValueAnimator.ofFloat(0f, 1f);
-        transition.setDuration(420);
+        transition.setDuration(560);
         transition.setInterpolator(new AccelerateDecelerateInterpolator());
         transition.addUpdateListener(a -> {
             float t = (float) a.getAnimatedValue();
             bend = start + (target - start) * t;
-            opacity = .72f + .28f * t;
+            opacity = .35f + .65f * t;
             invalidate();
         });
         transition.start();
     }
 
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (full && android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            entrance = 0f;
+            intro = ValueAnimator.ofFloat(0f, 1f);
+            intro.setDuration(420);
+            intro.setInterpolator(new AccelerateDecelerateInterpolator());
+            intro.addUpdateListener(a -> { entrance = (float) a.getAnimatedValue(); invalidate(); });
+            intro.start();
+        }
+    }
+
     @Override protected void onDetachedFromWindow() {
+        if (intro != null) intro.cancel();
+        entrance = 1f;
         if (transition != null) transition.cancel();
         super.onDetachedFromWindow();
     }
@@ -97,6 +114,8 @@ public final class Hud3dDemoView extends View {
         c.scale(scale, scale);
         if (mirrored) { c.translate(W, 0); c.scale(-1, 1); }
 
+        // Separate scene opacity from the black background; never illuminate the whole glass.
+        int layer = c.saveLayerAlpha(0, 0, W, H, Math.round(entrance * 255f));
         // Wide high-contrast shapes, no hairline road markings or decorative map labels.
         path.reset();
         path.moveTo(238, 321);
@@ -107,7 +126,8 @@ public final class Hud3dDemoView extends View {
         fill(Color.WHITE); p.setShader(road); c.drawPath(path, p);
         for (float side : new float[]{-1f, 1f}) {
             roadEdge(side);
-            stroke(LIGHT, 5f, edge); c.drawPath(path, p);
+            stroke(0xff092c47, 10f, null); c.drawPath(path, p);
+            stroke(LIGHT, 4.5f, edge); c.drawPath(path, p);
         }
         path.reset();
         path.moveTo(420, 312);
@@ -117,22 +137,38 @@ public final class Hud3dDemoView extends View {
             path.cubicTo(441, 56, 466, 67, 470, 86);
             path.lineTo(535, 44);
         } else {
-            path.cubicTo(420, 238, 420 + bend * 12, 141, 420 + bend * 145, 41);
+            path.cubicTo(420, 220, 420 + bend * 18, 117, 420 + bend * 145, 41);
         }
         if (scene == 3) {
             stroke(0xff44749b, 9f, null);
             c.drawOval(354, 53, 479, 130, p);
         }
-        stroke(0xff093d75, 28f, null); c.drawPath(path, p);
-        stroke(BLUE, 15f, route); c.drawPath(path, p);
+        if (scene == 3) {
+            stroke(0xff082740, 24f, null); c.drawPath(path, p);
+            stroke(0xff0872c1, 15f, null); c.drawPath(path, p);
+            stroke(BLUE, 9f, route); c.drawPath(path, p);
+        } else {
+            // Taper the route with depth rather than using a constant-width screen stroke.
+            ribbon.reset();
+            ribbon.moveTo(407, 312);
+            ribbon.cubicTo(411, 220, 415 + bend * 18, 117, 418 + bend * 145, 41);
+            ribbon.lineTo(422 + bend * 145, 41);
+            ribbon.cubicTo(425 + bend * 18, 117, 429, 220, 433, 312);
+            ribbon.close();
+            stroke(0xff08283e, 18f, null); c.drawPath(ribbon, p);
+            stroke(0xff0a5790, 8f, null); c.drawPath(ribbon, p);
+            fill(BLUE); p.setShader(route); c.drawPath(ribbon, p);
+            stroke(LIGHT, 2.5f, route); c.drawPath(path, p);
+        }
         p.setShader(null);
 
         // White position arrow on a blue halo. Same mirror transform for every element.
         path.reset();
-        path.moveTo(420, 247); path.lineTo(377, 305);
-        path.lineTo(420, 291); path.lineTo(463, 305); path.close();
-        stroke(0xff083e78, 20f, null); c.drawPath(path, p);
-        stroke(BLUE, 8f, null); c.drawPath(path, p);
+        path.moveTo(420, 249); path.lineTo(386, 301);
+        path.lineTo(420, 289); path.lineTo(454, 301); path.close();
+        stroke(0xff06253e, 22f, null); c.drawPath(path, p);
+        stroke(0xff0b5489, 12f, null); c.drawPath(path, p);
+        stroke(0xff24b9ff, 5f, null); c.drawPath(path, p);
         fill(Color.WHITE); c.drawPath(path, p);
 
         if (full) {
@@ -157,15 +193,19 @@ public final class Hud3dDemoView extends View {
                 path.moveTo(sign * 14, -24); path.lineTo(sign * 28, -10); path.lineTo(sign * 14, 4);
             }
             c.drawPath(path, p); c.restore();
-            text(c, dist[scene], 706, 166, 42, white, Paint.Align.LEFT);
-            text(c, street[scene], 706, 198, 22, Color.WHITE, Paint.Align.LEFT);
+            text(c, dist[scene], 706, 166, 46, white, Paint.Align.LEFT);
+            text(c, street[scene], 706, 203, 24, white, Paint.Align.LEFT);
             fill(0xffef4545); c.drawCircle(102, 305, 31, p);
             fill(Color.WHITE); c.drawCircle(102, 305, 23, p);
             text(c, "50", 102, 315, 27, Color.BLACK, Paint.Align.CENTER);
-            text(c, String.valueOf(speed[scene]), 188, 325, 67, Color.WHITE, Paint.Align.CENTER);
-            text(c, "km/h", 188, 347, 20, LIGHT, Paint.Align.CENTER);
-            text(c, "12 km   ·   18 min   ·   14:58", 480, 389, 24, Color.WHITE, Paint.Align.CENTER);
+            text(c, String.valueOf(speed[scene]), 188, 325, 73, Color.WHITE, Paint.Align.CENTER);
+            text(c, "km/h", 188, 352, 21, LIGHT, Paint.Align.CENTER);
+            text(c, "12 km", 345, 389, 25, Color.WHITE, Paint.Align.CENTER);
+            text(c, "18 min", 480, 389, 25, Color.WHITE, Paint.Align.CENTER);
+            text(c, "14:58", 615, 389, 25, Color.WHITE, Paint.Align.CENTER);
+            fill(0xff56bfff); c.drawCircle(414, 381, 2.8f, p); c.drawCircle(549, 381, 2.8f, p);
         }
+        c.restoreToCount(layer);
         c.restore();
     }
 }

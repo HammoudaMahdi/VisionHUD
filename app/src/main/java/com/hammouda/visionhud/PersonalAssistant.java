@@ -23,6 +23,7 @@ final class PersonalAssistant {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
+    private final ArrayList<AiProvider.Turn> knowledgeHistory = new ArrayList<>();
     private SpeechRecognizer recognizer, interruptionRecognizer;
     private boolean captureTerminal, interruptionTerminal;
     private Runnable interruptionRetry, interruptionDeadline;
@@ -42,7 +43,7 @@ final class PersonalAssistant {
     private Runnable sessionEnded;
     private java.util.function.Function<String, String> localSetting;
 
-    PersonalAssistant(Context context) { this(context, new GemmaLocalProvider(context)); }
+    PersonalAssistant(Context context) { this(context, OnlineAssistantProvider.create(context)); }
     PersonalAssistant(Context context, AiProvider provider) {
         this.context = context; this.provider = provider;
         tts = new TextToSpeech(context.getApplicationContext(), code -> main.post(() -> {
@@ -95,6 +96,7 @@ final class PersonalAssistant {
             face.clearAcknowledgement();
         }
         history.clear();
+        knowledgeHistory.clear();
         face = null; status = null; result = null;
         localSetting = null; sessionEnded = null;
     }
@@ -657,7 +659,7 @@ final class PersonalAssistant {
                 }
             }
         }
-        AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);
+        AiProvider.Request request = new AiProvider.Request(heard, knowledgeAllowed && provider instanceof OnlineAssistantProvider ? knowledgeHistory : history, knowledgeAllowed);
         remember("user", heard);
         worker.submit(() -> {
             try {
@@ -682,6 +684,9 @@ final class PersonalAssistant {
                                 endWith("Wissensmodus nicht aktiv.");
                                 break;
                             }
+                            knowledgeHistory.add(new AiProvider.Turn("user", heard));
+                            knowledgeHistory.add(new AiProvider.Turn("assistant", reply.message));
+                            while (knowledgeHistory.size() > 6) knowledgeHistory.remove(0);
                             hadAnswer = true;
                             lastAnswerWasKnowledge = true;
                             speakThenListen(session, reply.message);

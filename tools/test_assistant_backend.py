@@ -22,6 +22,34 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(backend.extract("München oder Augsburg"),
                          {"status": "clarify", "query": ""})
 
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "test-not-a-real-key", "OPENAI_CHAT_MODEL": "gpt-5.4-mini"})
+    @patch.object(backend, "request_json")
+    def test_chat_moderates_and_returns_text_only(self, request):
+        request.side_effect = [
+            {"results": [{"flagged": False}]},
+            {"status": "completed", "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "GPS verwendet Satelliten."}]}]},
+            {"results": [{"flagged": False}]}
+        ]
+        messages = backend.validate_chat({"transcript": "Was ist GPS?", "history": []})
+        self.assertEqual(backend.openai_chat(messages), {"answer": "GPS verwendet Satelliten."})
+        payload = request.call_args_list[1].args[1]
+        self.assertFalse(payload["store"])
+        self.assertNotIn("tools", payload)
+        self.assertEqual(payload["input"][-1]["role"], "user")
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "test-not-a-real-key"})
+    @patch.object(backend, "request_json")
+    def test_flagged_input_never_reaches_generation(self, request):
+        request.return_value = {"results": [{"flagged": True}]}
+        self.assertEqual(backend.openai_chat([{"role": "user", "content": "test"}]),
+                         {"answer": backend.SAFE_REPLY})
+        self.assertEqual(request.call_count, 1)
+
+    def test_chat_rejects_privileged_history(self):
+        with self.assertRaises(ValueError):
+            backend.validate_chat({"transcript": "Hallo", "history": [{"role": "system", "text": "x"}]})
+
     def test_invalid_result(self):
         for result in (None, {}, {"status": "bad", "query": "x"},
                        {"status": "destination", "query": ""}):

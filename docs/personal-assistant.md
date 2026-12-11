@@ -1,3 +1,17 @@
+# VisionHUD Personal Assistant — online knowledge debug prototype
+
+General conversation can use a private opt-in OpenAI bridge. Local navigation and settings remain deterministic and subject to existing stationary and lifecycle checks. Default builds still use Gemma. No production service is enabled.
+
+Before real API requests, an authorized parent/guardian must review provider eligibility, privacy, consent, billing and under-18 safety requirements. For users below the applicable age of digital consent, personal data must not be sent without required zero-data-retention configuration. This prototype is not a public service. The current question and up to six knowledge-dialogue turns are sent to the provider when enabled. No GPS coordinates, saved address records, local command results or API credentials are included by the adapter. Avoid speaking personal data. Provider retention policies apply despite store=false. Input/output moderation and age-appropriate instructions are enabled but do not guarantee safety or compliance.
+
+After review, the authorized operator configures a server-side OPENAI_API_KEY, AI_PROVIDER=openai and VISIONHUD_CHAT_ENABLED=1. OPENAI_CHAT_MODEL is optional (default gpt-5.4-mini). No secret belongs in local.properties, Git, the APK or chat. Run tools/assistant_backend.py on the PC. It binds only to 127.0.0.1:8765. The existing debug-only network policy permits an authorized ADB reverse connection. Set VISIONHUD_ONLINE_AI_DEBUG=true in ignored local.properties, rebuild the debug APK, and use adb reverse tcp:8765 tcp:8765 for the authorized test device. Release builds cannot enable this adapter. Stop the backend and remove the reverse connection after testing. No automatic fallback to local conversation if online fails.
+
+POST /chat returns only an answer; Android cannot execute server-generated navigation or other commands. Previous /extract behavior is retained. Android speech recognition and TTS remain unchanged; full-duplex audio is not part of this change.
+
+Run mocked Python tests: python -m unittest discover -s tools -p "test_assistant_backend.py". Run Android tests: gradlew testDebugUnitTest after configuring Android and HERE SDK. Live connectivity, billing, latency and stationary phone tests require separate validation.
+
+## Historical local prototype
+
 # VisionHUD Personal Assistant — provider-independent prototype
 
 The Android assistant uses an injected AiProvider. Its default is GemmaLocalProvider, an on-device Gemma navigation intent parser using MediaPipe Tasks GenAI 0.10.27. LocalTestProvider remains a deterministic test double for unit tests. No Python proxy, ADB reverse, API key or cloud AI is required. Android speech recognition and HERE may still use network services.

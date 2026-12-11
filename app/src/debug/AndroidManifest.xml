@@ -1,3 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:networkSecurityConfig="@xml/assistant_debug_network" />
+    <application android:networkSecurityConfig="@xml/assistant_debug_network">
+        <meta-data android:name="visionhud.ONLINE_AI_DEBUG" android:value="${VISIONHUD_ONLINE_AI_DEBUG}" />
+    </application>
 </manifest>

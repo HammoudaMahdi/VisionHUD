@@ -25,6 +25,7 @@ android {
         targetSdk = 37
         manifestPlaceholders["HERE_ACCESS_KEY_ID"] = localConfig.getProperty("HERE_ACCESS_KEY_ID", "")
         manifestPlaceholders["HERE_ACCESS_KEY_SECRET"] = localConfig.getProperty("HERE_ACCESS_KEY_SECRET", "")
+        manifestPlaceholders["VISIONHUD_ONLINE_AI_DEBUG"] = localConfig.getProperty("VISIONHUD_ONLINE_AI_DEBUG", "false").equals("true", ignoreCase = true).toString()
         versionCode = 1
         versionName = "1.0"
 

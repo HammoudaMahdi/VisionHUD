@@ -577,16 +577,23 @@ final class PersonalAssistant {
             silenceCount = 0;
             remember("user", heard);
             android.util.Log.i("VisionHUD", "Saved address voice intent=" + saved);
-            if (knowledgeAllowed && localSetting != null) {
-                String confirmation = localSetting.apply(VoiceChoice.savedDestinationAlias(saved));
-                if (confirmation != null) {
-                    remember("assistant", confirmation);
-                    hadAnswer = true;
-                    speakThenListen(session, confirmation);
-                    return;
+            try {
+                if (knowledgeAllowed && localSetting != null) {
+                    String confirmation = localSetting.apply(VoiceChoice.savedDestinationAlias(saved));
+                    // Navigation may change the UI and cancel this session.
+                    if (!valid(session)) return;
+                    if (confirmation != null) {
+                        remember("assistant", confirmation);
+                        hadAnswer = true;
+                        speakThenListen(session, confirmation);
+                        return;
+                    }
                 }
+                if (valid(session) && result != null) result.accept(VoiceChoice.savedDestinationAlias(saved));
+            } catch (RuntimeException | LinkageError failure) {
+                android.util.Log.e("VisionHUD", "Saved address dispatch failed", failure);
+                if (valid(session)) speakThenListen(session, "Die Navigation konnte nicht gestartet werden.");
             }
-            result.accept(VoiceChoice.savedDestinationAlias(saved));
             return;
         }
         if (!knowledgeAllowed && (VoiceChoice.index(heard) > 0 || VoiceChoice.scroll(heard) != 0)) {

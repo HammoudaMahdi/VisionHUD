@@ -1201,7 +1201,19 @@ public class MainActivity extends AppCompatActivity {
         if (key != null) {
             android.util.Log.i("VisionHUD", "Saved destination initial: " + key + ", stored=" + hasSavedDestination(key));
             if (hasSavedDestination(key) && initializeHere()) {
-                selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
+                GeoCoordinates coordinates = savedCoordinates(key);
+                // Commit the destination once; avoid rendering an intermediate
+                // orientation dialog that immediately destroys the assistant UI.
+                finishDestinationAssistant(false);
+                searchGeneration++;
+                destination = coordinates;
+                destinationName = VoiceChoice.savedDestinationAlias(key);
+                routeGeneration++;
+                route = null;
+                routePending = false;
+                routeAttempted = false;
+                resetNavigationTracking();
+                speedLimitProvider.clear();
                 selectOrientation(true);
             } else {
                 results.removeAllViews();
@@ -1728,7 +1740,13 @@ public class MainActivity extends AppCompatActivity {
         if (!canTestWake() || !wakePanelVisible()) return "Die Zielwahl ist nur im bestätigten Stand verfügbar.";
         if (mode == SPEED) return "Bitte wähle zuerst einen HUD-Modus mit Karte.";
         if (!initializeHere()) return "Die HERE-Navigation ist nicht verfügbar.";
-        if (!selectParkedDestination(savedCoordinates(key), name)) return "Die Route kann im Moment nicht geändert werden.";
+        try {
+            if (!selectParkedDestination(savedCoordinates(key), name))
+                return "Die Route kann im Moment nicht geändert werden.";
+        } catch (RuntimeException | LinkageError failure) {
+            android.util.Log.e("VisionHUD", "Saved destination navigation failed", failure);
+            return "Die Navigation konnte nicht gestartet werden.";
+        }
         String target = "home".equals(key) ? "nach Hause" : "zur Arbeit";
         android.util.Log.i("VisionHUD", "Saved destination selected: " + key + ", routing pending=" + routePending);
         if (routePending) return "Ich berechne die Route " + target + ".";
@@ -1988,9 +2006,11 @@ public class MainActivity extends AppCompatActivity {
         int generation = ++routeGeneration;
         RoutingOptions options = new RoutingOptions();
         options.textOptions.language = LanguageCode.DE_DE;
-        routingEngine.calculateRoute(Arrays.asList(new Waypoint(origin), new Waypoint(destination)),
-                options, (error, routes) -> {
-                    if (isDestroyed() || stage != HUD || generation != routeGeneration) return;
+        try {
+            routingEngine.calculateRoute(Arrays.asList(new Waypoint(origin), new Waypoint(destination)),
+                options, (error, routes) -> handler.post(() -> {
+                    if (isDestroyed() || isFinishing() || stage != HUD || generation != routeGeneration) return;
+                    try {
                     routePending = false;
                     nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
                     if (error != null || routes == null || routes.isEmpty()) {
@@ -2023,7 +2043,28 @@ public class MainActivity extends AppCompatActivity {
                                 - latestFix.getElapsedRealtimeNanos()) / 1000000L;
                         if (fixAge >= 0 && fixAge < FIX_TIMEOUT_MS) updateSpeedLimit(latestFix);
                     }
-                });
+                    } catch (RuntimeException | LinkageError failure) {
+                        handleRouteFailure(generation, message, failure);
+                    }
+                }));
+        } catch (RuntimeException | LinkageError failure) {
+            handleRouteFailure(generation, message, failure);
+        }
+    }
+
+    private void handleRouteFailure(int generation, TextView message, Throwable failure) {
+        android.util.Log.e("VisionHUD", "Route calculation or result processing failed", failure);
+        if (generation != routeGeneration || isDestroyed() || isFinishing()) return;
+        routePending = false;
+        route = null;
+        routeVertices = java.util.Collections.emptyList();
+        if (voiceGuidance != null) voiceGuidance.clearRoute();
+        speedLimitProvider.clear();
+        nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
+        if (message != null) {
+            message.setVisibility(View.VISIBLE);
+            message.setText("Navigation fehlgeschlagen · neuer Versuch folgt");
+        }
     }
 
     private void showDestinationMarker(MapView map) {

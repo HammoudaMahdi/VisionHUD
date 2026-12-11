@@ -88,6 +88,9 @@ final class GemmaLocalProvider implements AiProvider {
     }
 
     static Reply destinationSearch(String transcript) {
+        String saved = VoiceChoice.savedDestination(transcript);
+        if (saved != null)
+            return new Reply(Action.SEARCH_DESTINATION, VoiceChoice.savedDestinationAlias(saved), "Ich verwende die gespeicherte Adresse.");
         String query = transcript == null ? "" : transcript.trim();
         query = query.replaceAll("[.!?]+$", "").trim();
         if (query.toLowerCase(java.util.Locale.GERMAN).matches(

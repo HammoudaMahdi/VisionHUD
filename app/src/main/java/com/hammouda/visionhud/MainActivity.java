@@ -1136,6 +1136,10 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private boolean hasSavedDestination(String key) {
+        return prefs.contains("saved_" + key + "_lat") && prefs.contains("saved_" + key + "_lon");
+    }
+
     private GeoCoordinates savedCoordinates(String key) {
         return new GeoCoordinates(
                 Double.longBitsToDouble(prefs.getLong("saved_" + key + "_lat", 0)),
@@ -1192,10 +1196,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
         }
-        String key = command.equals("zuhause") || command.equals("nach hause") || command.equals("bring mich nach hause") ? "home"
-                : command.equals("arbeit") || command.equals("zur arbeit") || command.equals("bring mich zur arbeit") ? "work" : null;
+        String key = VoiceChoice.savedDestination(query);
         if (key != null) {
-            if (prefs.contains("saved_" + key + "_lat") && initializeHere()) {
+            if (hasSavedDestination(key) && initializeHere()) {
                 selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
                 selectOrientation(true);
             } else {
@@ -1658,6 +1661,11 @@ public class MainActivity extends AppCompatActivity {
             assistant.continueAfterSearch("Die Zielsuche ist in diesem Modus nicht verfügbar.");
             return;
         }
+        String saved = VoiceChoice.savedDestination(query);
+        if (saved != null) {
+            assistant.continueAfterSearch(navigateToSavedDestination(saved));
+            return;
+        }
         parkedResults.clear();
         parkedResultPage = 0;
         int request = ++parkedSearchGeneration;
@@ -1701,6 +1709,14 @@ public class MainActivity extends AppCompatActivity {
         return true;
     }
 
+    private String navigateToSavedDestination(String key) {
+        String name = VoiceChoice.savedDestinationAlias(key);
+        if (!hasSavedDestination(key)) return "Die Adresse für " + name + " ist noch nicht gespeichert. Bitte hinterlege sie in den Einstellungen.";
+        return selectParkedDestination(savedCoordinates(key), name)
+                ? "Ich berechne die Route " + ("home".equals(key) ? "nach Hause." : "zur Arbeit.")
+                : "Die Route kann im Moment nicht geändert werden.";
+    }
+
     private String handleParkedAssistantSetting(String transcript) {
         if (!canTestWake() || !wakePanelVisible()) return null;
         String command = transcript.toLowerCase(java.util.Locale.GERMAN)
@@ -1708,15 +1724,8 @@ public class MainActivity extends AppCompatActivity {
         command = command.replaceAll("\\s+", " ");
         String intent = command.replaceAll("^(kannst du |könntest du |würdest du |bitte )+", "")
                 .replaceAll("(^| )bitte( |$)", " ").trim();
-        String saved = intent.matches(".*(nach hause|nach zuhause|nach haus|zu mir nach hause).*") ? "home"
-                : intent.matches(".*(zur arbeit|zum arbeitsplatz|ins büro).*") ? "work" : null;
-        if (saved != null && intent.matches(".*(fahr|bring|navigier|möchte|will|route).*")) {
-            if (!prefs.contains("saved_" + saved + "_lat")) return "Diese Adresse ist noch nicht gespeichert.";
-            String name = saved.equals("home") ? "Zuhause" : "Arbeit";
-            return selectParkedDestination(savedCoordinates(saved), name)
-                    ? "Ich berechne die Route " + (saved.equals("home") ? "nach Hause." : "zur Arbeit.")
-                    : "Die Route kann im Moment nicht geändert werden.";
-        }
+        String saved = VoiceChoice.savedDestination(transcript);
+        if (saved != null) return navigateToSavedDestination(saved);
         if (!parkedResults.isEmpty()) {
             int scrollDirection = VoiceChoice.scroll(intent);
             if (scrollDirection > 0) {

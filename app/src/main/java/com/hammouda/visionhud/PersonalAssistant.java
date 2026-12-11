@@ -609,6 +609,14 @@ final class PersonalAssistant {
                 return;
             }
         }
+        // Resolve personal address aliases before a generic navigation parser can
+        // strip "nach" or "zur" and accidentally send a saved destination to HERE.
+        String saved = VoiceChoice.savedDestination(heard);
+        if (saved != null) {
+            remember("user", heard);
+            result.accept(VoiceChoice.savedDestinationAlias(saved));
+            return;
+        }
         // Common explicit navigation phrases bypass the model. The activity
         // resolves the search with HERE and requires a parked result selection.
         if (knowledgeAllowed) {

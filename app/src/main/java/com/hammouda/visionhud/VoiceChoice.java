@@ -28,6 +28,20 @@ final class VoiceChoice {
         if (n.matches("sechs|sechste[nrs]?")) return 6;
         return -1;
     }
+    /** Match a saved address only when the entire utterance expresses that destination. */
+    static String savedDestination(String value) {
+        String n = normalize(value)
+                .replaceFirst("^(?:(?:hey bmw|kannst du|könntest du|würdest du|bitte) )+", "")
+                .replaceAll("(^| )bitte(?= |$)", " ").trim().replaceAll(" +", " ");
+        n = n.replaceFirst("^(?:mich|uns) (.+) (?:fahren|bringen|navigieren)$", "$1");
+        n = n.replaceFirst("^(?:fahr(?:e)?(?: mich| uns)?|bring(?:e)?(?: mich| uns)?|navigier(?:e)?(?: mich| uns)?|ich (?:möchte|will)|route|starte (?:die )?navigation|such(?:e)?|zeig(?:e)? mir (?:den weg|die route)) +", "");
+        if (n.matches("(?:nach |zu mir nach |zu uns nach )?(?:hause|haus|zuhause|zu hause|heim)|(?:zu )?mir nach hause")) return "home";
+        if (n.matches("(?:zur |zu meiner |zu unserer |auf die |in die )?arbeit|(?:zum |zu meinem )?arbeitsplatz|(?:ins |in mein |in das )?büro")) return "work";
+        return null;
+    }
+    static String savedDestinationAlias(String key) {
+        return "home".equals(key) ? "Zuhause" : "Arbeit";
+    }
     static int scroll(String value) {
         String n = normalize(value);
         if (n.matches("(?:(?:bitte|kannst du) )*(?:weiter|nach unten|(?:scroll|scrolle|scrollen)(?: nach)? (?:unten|runter|weiter))(?: bitte)?")) return 1;

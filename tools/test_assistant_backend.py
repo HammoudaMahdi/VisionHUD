@@ -50,6 +50,45 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             backend.validate_chat({"transcript": "Hallo", "history": [{"role": "system", "text": "x"}]})
 
+    @patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "test-not-a-real-key", "VISIONHUD_CHAT_PROVIDER": "cloudflare"})
+    @patch.object(backend, "request_json")
+    def test_cloudflare_chat_with_input_and_output_guard(self, request):
+        request.side_effect = [
+            {"success": True, "result": {"response": "safe"}},
+            {"success": True, "result": {"response": "GPS verwendet Satelliten."}},
+            {"success": True, "result": {"response": "safe"}},
+        ]
+        messages = backend.validate_chat({"transcript": "Was ist GPS?", "history": []})
+        self.assertEqual(backend.chat(messages), {"answer": "GPS verwendet Satelliten."})
+        self.assertEqual(request.call_count, 3)
+        self.assertTrue(request.call_args_list[0].args[0].endswith(backend.CF_GUARD_MODEL))
+        self.assertTrue(request.call_args_list[1].args[0].endswith(backend.CF_CHAT_MODEL))
+        self.assertTrue(request.call_args_list[2].args[0].endswith(backend.CF_GUARD_MODEL))
+        self.assertNotIn("tools", request.call_args_list[1].args[1])
+
+    @patch.object(backend, "cloudflare_response", return_value="unsafe\nS1")
+    def test_cloudflare_blocks_unsafe_input(self, request):
+        self.assertEqual(backend.cloudflare_chat([{"role": "user", "content": "test"}]),
+                         {"answer": backend.SAFE_REPLY})
+        self.assertEqual(request.call_count, 1)
+
+    @patch.object(backend, "cloudflare_response", side_effect=["safe", "test answer", "unsafe"])
+    def test_cloudflare_blocks_unsafe_output(self, request):
+        self.assertEqual(backend.cloudflare_chat([{"role": "user", "content": "test"}]),
+                         {"answer": backend.SAFE_REPLY})
+        self.assertEqual(request.call_count, 3)
+
+    @patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "a" * 32, "CLOUDFLARE_API_TOKEN": "test-not-a-real-key"})
+    @patch.object(backend, "request_json", return_value={"success": False, "errors": []})
+    def test_cloudflare_rejects_error(self, request):
+        with self.assertRaises(ValueError):
+            backend.cloudflare_chat([{"role": "user", "content": "test"}])
+
+    @patch.object(backend, "cloudflare_response", return_value="unknown")
+    def test_cloudflare_guard_fails_closed(self, request):
+        self.assertEqual(backend.cloudflare_chat([{"role": "user", "content": "test"}]),
+                         {"answer": backend.SAFE_REPLY})
+
     def test_invalid_result(self):
         for result in (None, {}, {"status": "bad", "query": "x"},
                        {"status": "destination", "query": ""}):

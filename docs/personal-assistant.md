@@ -1,3 +1,15 @@
+# VisionHUD Personal Assistant — Cloudflare Workers AI debug integration
+
+Cloudflare is the default *configured* chat provider, with Llama 3.3 70B and Llama Guard 3 input/output classification. Cloud requests are disabled until explicit server-side activation and debug app opt-in. The free Workers plan currently has a shared daily quota of 10,000 Neurons; keep the account on the free plan if avoiding usage charges. Do not upgrade or enable paid credits automatically. Moderation calls also consume quota. No real API request is made by this commit.
+
+A responsible adult operator must review applicable provider/model terms, consent, data protection, age-appropriate safety and the account plan before activating. The adapter uses two fixed Cloudflare-hosted models, does not call external AI Gateway providers, and only returns text. The current question and up to six prior knowledge turns are transmitted; avoid personal data. Moderation and instructions are not a complete youth-safety guarantee. Do not deploy publicly or use for driving. Existing local navigation and stationary safety checks are unchanged.
+
+Server configuration uses VISIONHUD_CHAT_PROVIDER=cloudflare and the private server environment variables CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN. Credentials are never stored in the Android app or committed. VISIONHUD_CHAT_ENABLED remains disabled by default; the legacy extract endpoint also remains disabled unless separately enabled. Keep the existing private loopback-only debug bridge; no public endpoint or credentials are provisioned. The old OpenAI chat adapter remains selectable by the responsible operator. No automatic paid-provider fallback.
+
+Mocked unit tests cover successful response, unsafe input, unsafe output, invalid provider result and ambiguous guard result. Run: python -m unittest discover -s tools -p "test_assistant_backend.py". Actual provider access, build and device validation remain outstanding.
+
+## Previous implementation notes
+
 # VisionHUD Personal Assistant — online knowledge debug prototype
 
 General conversation can use a private opt-in OpenAI bridge. Local navigation and settings remain deterministic and subject to existing stationary and lifecycle checks. Default builds still use Gemma. No production service is enabled.

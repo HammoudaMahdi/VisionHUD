@@ -4,6 +4,7 @@ import os
 import urllib.request
 import urllib.error
 import socket
+import re
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCHEMA = {"type":"object","properties":{
@@ -154,6 +155,60 @@ def openai_chat(messages):
         return {"answer": SAFE_REPLY}
     return {"answer": answer}
 
+
+# Fixed, Cloudflare-hosted models; no external AI Gateway routes or tools.
+CF_CHAT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+CF_GUARD_MODEL = "@cf/meta/llama-guard-3-8b"
+
+def cloudflare_response(model, messages, max_tokens):
+    account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+    token = os.environ.get("CLOUDFLARE_API_TOKEN", "")
+    if not re.fullmatch(r"[a-fA-F0-9]{32}", account) or not token:
+        raise ValueError("Cloudflare configuration unavailable")
+    if model not in (CF_CHAT_MODEL, CF_GUARD_MODEL):
+        raise ValueError("Unapproved model")
+    payload = request_json(
+        "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/" + model,
+        {"messages": messages, "max_tokens": max_tokens, "temperature": 0.1, "stream": False},
+        token)
+    if not isinstance(payload, dict) or payload.get("success") is not True:
+        raise ValueError("Cloudflare request failed")
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        raise ValueError("Invalid Cloudflare result")
+    value = result.get("response")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Invalid Cloudflare response")
+    return value.strip()
+
+def cloudflare_safe(messages):
+    verdict = cloudflare_response(CF_GUARD_MODEL, messages, 32).lower().strip()
+    # Fail closed on missing, ambiguous or unsafe classification.
+    return verdict == "safe"
+
+def cloudflare_chat(messages):
+    # Guard the complete input dialogue. No unfiltered fallback on failure.
+    if not cloudflare_safe(messages):
+        return {"answer": SAFE_REPLY}
+    answer = cloudflare_response(CF_CHAT_MODEL,
+        [{"role": "system", "content": CHAT_INSTRUCTIONS}] + messages, 180)
+    answer = " ".join(answer.split())
+    if not answer:
+        raise ValueError("Empty chat response")
+    if len(answer) > 480:
+        answer = answer[:477].rsplit(" ", 1)[0] + " …"
+    if not cloudflare_safe(messages + [{"role": "assistant", "content": answer}]):
+        return {"answer": SAFE_REPLY}
+    return {"answer": answer}
+
+def chat(messages):
+    name = os.environ.get("VISIONHUD_CHAT_PROVIDER", "cloudflare").strip().lower()
+    if name == "cloudflare":
+        return cloudflare_chat(messages)
+    if name == "openai":
+        return openai_chat(messages)
+    raise ValueError("Unknown chat provider")
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_): pass
     def reply(self,code,body):
@@ -168,7 +223,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(404, {"error": "not found"})
             return
         name = os.environ.get("AI_PROVIDER", "mistral").strip().lower()
-        self.reply(200, {"status": "ok", "provider": name})
+        self.reply(200, {"status": "ok", "provider": name,
+                         "chat_provider": os.environ.get("VISIONHUD_CHAT_PROVIDER", "cloudflare"),
+                         "chat_enabled": os.environ.get("VISIONHUD_CHAT_ENABLED") == "1"})
 
     def handle_chat(self):
         if os.environ.get("VISIONHUD_CHAT_ENABLED") != "1":
@@ -183,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(400, {"error": "invalid_input"})
             return
         try:
-            result = openai_chat(messages)
+            result = chat(messages)
         except Exception as error:
             print("[VisionHUD] Chat request failed: " + type(error).__name__, flush=True)
             self.reply(502, {"error": "chat_unavailable"})
@@ -196,6 +253,8 @@ class Handler(BaseHTTPRequestHandler):
             self.handle_chat(); return
         if self.path!="/extract":
             self.reply(404,{"error":"not found"}); return
+        if os.environ.get("VISIONHUD_EXTRACT_ENABLED") != "1":
+            self.reply(403, {"error": "extract_disabled"}); return
         try:
             size=int(self.headers.get("Content-Length","0"))
             if not 0<size<=8192: raise ValueError()
@@ -230,10 +289,19 @@ if __name__=="__main__":
     name = os.environ.get("AI_PROVIDER", "mistral").strip().lower()
     if name not in PROVIDERS:
         raise SystemExit("Unknown AI_PROVIDER. Choose mistral or openai.")
-    key_name = PROVIDERS[name][1]
-    if not os.environ.get(key_name):
-        raise SystemExit("Missing authorized server credential: " + key_name)
-    if os.environ.get("VISIONHUD_CHAT_ENABLED") == "1" and not os.environ.get("OPENAI_API_KEY"):
-        raise SystemExit("Online chat requires an authorized OpenAI server credential.")
-    print("Private VisionHUD backend on 127.0.0.1:8765 (" + name + ")")
+    if os.environ.get("VISIONHUD_EXTRACT_ENABLED") == "1":
+        key_name = PROVIDERS[name][1]
+        if not os.environ.get(key_name):
+            raise SystemExit("Missing authorized server credential: " + key_name)
+    chat_name = os.environ.get("VISIONHUD_CHAT_PROVIDER", "cloudflare").strip().lower()
+    if os.environ.get("VISIONHUD_CHAT_ENABLED") == "1":
+        if chat_name == "cloudflare":
+            if not re.fullmatch(r"[a-fA-F0-9]{32}", os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")) or not os.environ.get("CLOUDFLARE_API_TOKEN"):
+                raise SystemExit("Missing authorized Cloudflare server configuration.")
+        elif chat_name == "openai":
+            if not os.environ.get("OPENAI_API_KEY"):
+                raise SystemExit("Missing authorized OpenAI server credential.")
+        else:
+            raise SystemExit("Unknown chat provider.")
+    print("Private VisionHUD backend on 127.0.0.1:8765; chat provider: " + chat_name)
     HTTPServer(("127.0.0.1",8765),Handler).serve_forever()

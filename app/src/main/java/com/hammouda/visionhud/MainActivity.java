@@ -115,19 +115,40 @@ public class MainActivity extends AppCompatActivity {
 
     // Create native HERE objects only after initializeHere() succeeds.
     private Location warmFix;
+    private boolean foregroundStarted, warmGpsRegistered, warmNetworkRegistered;
+    private boolean resetBrightnessOnStart;
+
+    private static boolean freshWarmFix(Location fix, long maxAgeMs) {
+        if (fix == null || !fix.hasAccuracy() || !Float.isFinite(fix.getAccuracy())
+                || fix.getAccuracy() <= 0 || !Double.isFinite(fix.getLatitude())
+                || !Double.isFinite(fix.getLongitude())) return false;
+        long ageMs = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1000000L;
+        return ageMs >= 0 && ageMs < maxAgeMs;
+    }
+
+    private void rememberWarmFix(Location fix) {
+        if (!freshWarmFix(fix, FIX_TIMEOUT_MS)) return;
+        if (!freshWarmFix(warmFix, FIX_TIMEOUT_MS)
+                || (fix.getElapsedRealtimeNanos() >= warmFix.getElapsedRealtimeNanos()
+                    && fix.getAccuracy() <= warmFix.getAccuracy() + 5)) {
+            warmFix = new Location(fix);
+        }
+    }
+
     private final LocationListener warmListener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
-            if (!location.hasAccuracy() || location.getAccuracy() <= 0) return;
-            if (warmFix == null || SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos() > 5000000000L
-                    || location.getAccuracy() <= warmFix.getAccuracy() + 5) warmFix = new Location(location);
-            if (stage == HUD && latestFix == null && location.getAccuracy() <= 35) {
+            if (!foregroundStarted || stage == HUD_3D_DEMO || !hasFineLocation()
+                    || !freshWarmFix(location, FIX_TIMEOUT_MS)) return;
+            rememberWarmFix(location);
+            if (resumed && listening && stage == HUD && latestFix == null && location.getAccuracy() <= 35) {
                 latestFix = new Location(location);
                 lastZeroFix = -1;
                 zeroSamples = 0;
                 requestRouteIfReady();
                 followPosition();
                 handler.removeCallbacks(expireFix);
-                handler.postDelayed(expireFix, FIX_TIMEOUT_MS);
+                long ageMs = (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1000000L;
+                handler.postDelayed(expireFix, Math.max(0L, FIX_TIMEOUT_MS - ageMs));
             }
         }
         @Override public void onProviderEnabled(String provider) {}
@@ -137,15 +158,46 @@ public class MainActivity extends AppCompatActivity {
 
     @SuppressWarnings("MissingPermission")
     private void warmLocation() {
-        if (!hasFineLocation() || locationManager == null) return;
-        try {
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, warmListener, Looper.getMainLooper());
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, warmListener, Looper.getMainLooper());
+        if (!foregroundStarted || stage == HUD_3D_DEMO || locationManager == null) return;
+        if (!hasFineLocation()) {
+            stopWarmLocation();
+            return;
+        }
+        if (!warmGpsRegistered) {
+            try {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
+                        1000L, 0f, warmListener, Looper.getMainLooper());
+                warmGpsRegistered = true;
+                rememberWarmFix(locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER));
+                android.util.Log.i("VisionHUD", "Startup positioning: GPS registered");
+            } catch (SecurityException | IllegalArgumentException failure) {
+                android.util.Log.w("VisionHUD", "Startup GPS unavailable");
             }
-            Location cached = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-            if (cached != null && (warmFix == null || cached.getElapsedRealtimeNanos() > warmFix.getElapsedRealtimeNanos())) warmFix = cached;
-        } catch (SecurityException | IllegalArgumentException ignored) {}
+        }
+        if (!warmNetworkRegistered) {
+            try {
+                if (locationManager.getAllProviders().contains(LocationManager.NETWORK_PROVIDER)) {
+                    locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
+                            1000L, 0f, warmListener, Looper.getMainLooper());
+                    warmNetworkRegistered = true;
+                    if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
+                        rememberWarmFix(locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER));
+                    android.util.Log.i("VisionHUD", "Startup positioning: network registered");
+                }
+            } catch (SecurityException | IllegalArgumentException failure) {
+                android.util.Log.w("VisionHUD", "Startup network location unavailable");
+            }
+        }
+    }
+
+    private void stopWarmLocation() {
+        if (locationManager != null && (warmGpsRegistered || warmNetworkRegistered)) {
+            try { locationManager.removeUpdates(warmListener); }
+            catch (SecurityException | IllegalArgumentException ignored) {}
+        }
+        warmGpsRegistered = false;
+        warmNetworkRegistered = false;
+        warmFix = null;
     }
 
     private GeoCoordinates demoOrigin() {
@@ -226,7 +278,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             boolean zero = location.getSpeed() == 0f;
-            if (zero) {
+            if (zero && LocationManager.GPS_PROVIDER.equals(location.getProvider())
+                    && location.hasAccuracy() && Float.isFinite(location.getAccuracy())
+                    && location.getAccuracy() > 0 && location.getAccuracy() <= 15) {
                 long fix = location.getElapsedRealtimeNanos() / 1000000L;
                 if (lastZeroFix < 0 || fix - lastZeroFix > FIX_TIMEOUT_MS) zeroSamples = 0;
                 if (fix > lastZeroFix) zeroSamples++;
@@ -274,6 +328,9 @@ public class MainActivity extends AppCompatActivity {
             return insets;
         });
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        // Full brightness applies to this Activity window only.
+        if (state == null) prefs.edit().putBoolean(BRIGHTNESS, true).apply();
+        applyBrightness();
         voiceGuidance = new VoiceGuidanceManager(this);
         assistant = new PersonalAssistant(this);
         voiceGuidance.setEnabled(prefs.getBoolean(VOICE_GUIDANCE, true));
@@ -315,7 +372,6 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout hudRow = (LinearLayout) hud;
         hudRow.addView(wakeAssistantPanel, hudRow.indexOfChild(speedPanel),
                 new LinearLayout.LayoutParams(-1, -2));
-        applyBrightness();
         if (state == null) {
             beginSession();
         } else {
@@ -366,8 +422,7 @@ public class MainActivity extends AppCompatActivity {
         routeGeneration++;
         destroyMap();
         mirrored = prefs.getBoolean(ALWAYS_MIRROR, false);
-        if (!prefs.contains(BRIGHTNESS)) stage = ASK_BRIGHTNESS;
-        else if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
+        if (!prefs.contains(ALWAYS_MIRROR)) stage = ASK_DEFAULT_MIRROR;
         else if (!prefs.contains(NAV_DISPLAY)) stage = CHOOSE_NAV_DISPLAY;
         else stage = CHOOSE_MODE;
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -394,9 +449,10 @@ public class MainActivity extends AppCompatActivity {
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         switch (stage) {
             case ASK_BRIGHTNESS:
-                ask("Automatische Helligkeit",
-                        "Darf VisionHUD die Displayhelligkeit innerhalb der App automatisch auf die höchste Stufe stellen?",
-                        () -> saveBrightness(true), () -> saveBrightness(false));
+                // Migrate a restored stage from the previous onboarding flow.
+                stage = !prefs.contains(ALWAYS_MIRROR) ? ASK_DEFAULT_MIRROR
+                        : !prefs.contains(NAV_DISPLAY) ? CHOOSE_NAV_DISPLAY : CHOOSE_MODE;
+                renderStage();
                 break;
             case ASK_DEFAULT_MIRROR:
                 ask("HUD-Modus", "Soll VisionHUD bei jedem Start automatisch spiegelverkehrt angezeigt werden?",
@@ -557,16 +613,9 @@ public class MainActivity extends AppCompatActivity {
         openHud();
     }
 
-    private void saveBrightness(boolean enabled) {
-        prefs.edit().putBoolean(BRIGHTNESS, enabled).apply();
-        applyBrightness();
-        stage = ASK_DEFAULT_MIRROR;
-        renderStage();
-    }
-
     private void applyBrightness() {
         WindowManager.LayoutParams params = getWindow().getAttributes();
-        params.screenBrightness = prefs.getBoolean(BRIGHTNESS, false)
+        params.screenBrightness = prefs.getBoolean(BRIGHTNESS, true)
                 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_FULL
                 : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(params);
@@ -787,12 +836,12 @@ public class MainActivity extends AppCompatActivity {
                     false, () -> showAddressSetup(key, this::showHomeSettings));
         }
         String[] keys = {BRIGHTNESS, ALWAYS_MIRROR, MAP_DETAIL_MODE, VOICE_GUIDANCE, "wake_enabled", DND_OPT_IN};
-        String[] names = {"Maximale Helligkeit", "HUD-Spiegelung", "Detaillierte Karte", "Sprachhinweise", "Hey BMW im Stand", "Nicht stören"};
+        String[] names = {"Maximale Helligkeit (diese Sitzung)", "HUD-Spiegelung", "Detaillierte Karte", "Sprachhinweise", "Hey BMW im Stand", "Nicht stören"};
         for (int i = 0; i < keys.length; i++) {
             final String key = keys[i];
             android.widget.CheckBox check = new android.widget.CheckBox(this);
             check.setText(names[i]); check.setTextColor(Color.WHITE);
-            check.setChecked(prefs.getBoolean(key, key.equals(VOICE_GUIDANCE)));
+            check.setChecked(prefs.getBoolean(key, key.equals(VOICE_GUIDANCE) || key.equals(BRIGHTNESS)));
             check.setOnCheckedChangeListener((b, enabled) -> {
                 if (key.equals(DND_OPT_IN)) setDndPreference(enabled);
                 else prefs.edit().putBoolean(key, enabled).apply();
@@ -861,7 +910,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void open3dDemo() {
         stopLocation();
-        if (locationManager != null) locationManager.removeUpdates(warmListener);
+        stopWarmLocation();
         stage = HUD_3D_DEMO;
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         renderStage();
@@ -870,6 +919,7 @@ public class MainActivity extends AppCompatActivity {
     private void close3dDemo() {
         if (dialog != null) { dialog.dismiss(); dialog = null; }
         stage = CHOOSE_MODE;
+        warmLocation();
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         renderStage();
     }
@@ -1286,10 +1336,9 @@ public class MainActivity extends AppCompatActivity {
         button.setEnabled(enabled);
         button.setVisibility(enabled ? View.VISIBLE : View.GONE);
         if (!canTestWake()) {
+            // Suspend recognition during movement or uncertain positioning.
+            // Retain the user's opt-in so fresh stationary fixes can rearm it.
             stopWakeTest();
-            if (latestFix != null && latestFix.hasSpeed() && latestFix.getSpeed() > 0f) {
-                wakeOptIn = false;
-            }
         }
         prepareWakeAssistant();
         updateEmbedded3d();
@@ -2494,7 +2543,7 @@ public class MainActivity extends AppCompatActivity {
     private void requestSpeedAccess() {
         if (hasFineLocation()) {
             startLocation();
-        } else {
+        } else if (!requestingPermission) {
             requestingPermission = true;
             requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST_LOCATION);
@@ -2520,12 +2569,14 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             listening = true;
-            if (warmFix != null && warmFix.hasAccuracy() && warmFix.getAccuracy() <= 35
-                    && SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos() < FIX_TIMEOUT_MS * 1000000L) {
+            if (freshWarmFix(warmFix, FIX_TIMEOUT_MS) && warmFix.getAccuracy() <= 35) {
                 // A cached position can seed routing, but never confirms stationary interaction.
                 latestFix = new Location(warmFix);
                 requestRouteIfReady();
                 followPosition();
+                long ageMs = (SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos()) / 1000000L;
+                handler.removeCallbacks(expireFix);
+                handler.postDelayed(expireFix, Math.max(0L, FIX_TIMEOUT_MS - ageMs));
             }
         } catch (SecurityException | IllegalArgumentException e) {
             showUnavailable("GPS nicht verfügbar");
@@ -2539,7 +2590,8 @@ public class MainActivity extends AppCompatActivity {
         zeroSamples = 0;
         updateModeButton();
         speedValue.setText("—");
-        speedStatus.setText(message);
+        speedStatus.setText(wakeOptIn && stage == HUD
+                ? message + " · Hey BMW wartet auf Standnachweis" : message);
         renderCachedSpeedLimit();
         setLimitPulse(false);
         stopPositionAnimation(true);
@@ -2800,6 +2852,13 @@ public class MainActivity extends AppCompatActivity {
 
     @Override protected void onStart() {
         super.onStart();
+        foregroundStarted = true;
+        if (resetBrightnessOnStart) {
+            resetBrightnessOnStart = false;
+            prefs.edit().putBoolean(BRIGHTNESS, true).apply();
+            applyBrightness();
+        }
+        warmLocation();
         if (restartSession && !requestingPermission) {
             restartSession = false;
             beginSession();
@@ -2809,10 +2868,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override protected void onStop() {
+        foregroundStarted = false;
+        resetBrightnessOnStart = !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         stopLocation();
         if (stage == HUD) showUnavailable("Warte auf GPS-Signal");
-        if (locationManager != null) locationManager.removeUpdates(warmListener);
+        stopWarmLocation();
         super.onStop();
     }
 
@@ -2840,6 +2901,8 @@ public class MainActivity extends AppCompatActivity {
         if (dialog != null) dialog.dismiss();
         searchGeneration++;
         routeGeneration++;
+        foregroundStarted = false;
+        stopWarmLocation();
         stopLocation();
         destroyMap();
         if (voiceGuidance != null) voiceGuidance.close();

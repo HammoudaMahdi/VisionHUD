@@ -30,7 +30,9 @@ final class VoiceChoice {
     }
     private static final Pattern HOME_WORDS = Pattern.compile("\\b(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|heim)\\b");
     private static final Pattern WORK_WORDS = Pattern.compile("\\b(?:zur arbeit|zu (?:meiner|unserer) arbeit|auf die arbeit|in die arbeit|zum arbeitsplatz|ins büro|in mein büro)\\b");
-    private static final Pattern NAV_WORDS = Pattern.compile("\\b(?:fahr\\w*|bring\\w*|navigier\\w*|route|navigation|weg|möchte|will|muss|gehen|geh|ziel)\\b", Pattern.UNICODE_CHARACTER_CLASS);
+    // Android Pattern does not support UNICODE_CHARACTER_CLASS. Use explicit
+    // Unicode letter classes instead; normalize() already separates words.
+    private static final Pattern NAV_WORDS = Pattern.compile("(?:^| )(?:fahr\\p{L}*|bring\\p{L}*|navigier\\p{L}*|route|navigation|weg|möchte|will|muss|gehen|geh|ziel)(?= |$)");
     /** Match keywords anywhere in a navigation request, not just fixed sentence forms. */
     static String savedDestination(String value) {
         String n = normalize(value).replaceFirst("^(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe) +", "");

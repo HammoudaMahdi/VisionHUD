@@ -27,6 +27,8 @@ final class PersonalAssistant {
     private boolean captureTerminal, interruptionTerminal;
     private Runnable interruptionRetry, interruptionDeadline;
     private boolean bargeActive;
+    private Runnable pendingPlayback;
+    private boolean interruptionReady;
     private TextToSpeech tts;
     private boolean speechReady, busy, closed, knowledgeAllowed;
     private int generation, capture, silenceCount, utterance;
@@ -84,6 +86,7 @@ final class PersonalAssistant {
 
     void cancel() {
         generation++; busy = false; stopCapture(); stopInterruptionCapture();
+        clearPendingPlayback();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
         if (tts != null) tts.stop();
@@ -179,6 +182,7 @@ final class PersonalAssistant {
         if (!valid(session)) return;
         stopCapture();
         stopInterruptionCapture();
+        clearPendingPlayback();
         status.setText(message);
         face.setState("speaking");
         if (speechFallback != null) main.removeCallbacks(speechFallback);
@@ -187,6 +191,7 @@ final class PersonalAssistant {
         Runnable next = () -> {
             if (!valid(session) || utterance != token || bargeActive) return;
             utterance++;
+            clearPendingPlayback();
             if (speechFallback != null) main.removeCallbacks(speechFallback);
             speechFallback = null;
             stopInterruptionCapture();
@@ -198,19 +203,40 @@ final class PersonalAssistant {
         }
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String value) {
-                if (id.equals(value)) main.post(() -> {
-                    if (valid(session) && utterance == token)
-                        startInterruptionCapture(session, token, spokenText(message));
-                });
+                if (id.equals(value)) android.util.Log.i("VisionHUD", "Barge-in TTS started");
             }
             // Short post-roll prevents cutting off speech beginning at the end of TTS.
             @Override public void onDone(String value) { if (id.equals(value)) main.postDelayed(next, 450); }
             @Override public void onError(String value) { if (id.equals(value)) main.post(next); }
         });
         speechFallback = next;
-        main.postDelayed(next, 20000);
-        if (tts.speak(spokenText(message), TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
-            main.post(next);
+        main.postDelayed(next, 30000);
+        String spoken = spokenText(message);
+        // Arm local recognition before TTS. Starting it only once playback begins
+        // loses early words and may compete with the previous recognizer teardown.
+        pendingPlayback = () -> {
+            pendingPlayback = null;
+            if (!valid(session) || utterance != token || bargeActive || speechFallback == null) return;
+            android.util.Log.i("VisionHUD", "Barge-in playback, recognizer ready=" + interruptionReady);
+            if (tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
+                main.post(next);
+        };
+        main.postDelayed(pendingPlayback, 1200);
+        main.postDelayed(() -> {
+            if (interruptionActive(session, token)) startInterruptionCapture(session, token, spoken);
+        }, 180);
+    }
+
+    private void clearPendingPlayback() {
+        if (pendingPlayback != null) main.removeCallbacks(pendingPlayback);
+        pendingPlayback = null;
+    }
+
+    private void beginPendingPlayback() {
+        if (pendingPlayback == null) return;
+        Runnable play = pendingPlayback;
+        main.removeCallbacks(play);
+        play.run();
     }
 
     // Parked-only barge-in. Keep the same recognizer until the complete new utterance.
@@ -221,6 +247,7 @@ final class PersonalAssistant {
         if (interruptionDeadline != null) main.removeCallbacks(interruptionDeadline);
         interruptionDeadline = null;
         bargeActive = false;
+        interruptionReady = false;
         SpeechRecognizer old = interruptionRecognizer;
         interruptionRecognizer = null;
         boolean terminal = interruptionTerminal;
@@ -278,14 +305,18 @@ final class PersonalAssistant {
             interruptionRetry = null;
             startInterruptionCapture(session, token, spoken);
         };
-        main.postDelayed(interruptionRetry, 500);
+        main.postDelayed(interruptionRetry, 250);
     }
 
     @SuppressWarnings("MissingPermission")
     private void startInterruptionCapture(int session, int token, String spoken) {
-        if (!interruptionActive(session, token) || interruptionRecognizer != null
-                || android.os.Build.VERSION.SDK_INT < 31
-                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return;
+        if (!interruptionActive(session, token) || interruptionRecognizer != null) return;
+        if (android.os.Build.VERSION.SDK_INT < 31
+                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+            android.util.Log.w("VisionHUD", "Barge-in unavailable: no on-device STT");
+            beginPendingPlayback();
+            return;
+        }
         try {
             SpeechRecognizer active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
             interruptionRecognizer = active;
@@ -299,6 +330,8 @@ final class PersonalAssistant {
                 private void pauseOutput() {
                     if (bargeActive) return;
                     bargeActive = true;
+                    clearPendingPlayback();
+                    android.util.Log.i("VisionHUD", "Barge-in accepted; keeping recognizer");
                     if (speechFallback != null) main.removeCallbacks(speechFallback);
                     speechFallback = null;
                     if (tts != null) tts.stop();
@@ -322,15 +355,26 @@ final class PersonalAssistant {
                         handleTranscript(session, heard);
                     else startCapture(session);
                 }
-                @Override public void onReadyForSpeech(Bundle p) {}
-                @Override public void onBeginningOfSpeech() {}
+                @Override public void onReadyForSpeech(Bundle p) {
+                    if (!current()) return;
+                    interruptionReady = true;
+                    android.util.Log.i("VisionHUD", "Barge-in STT ready");
+                    beginPendingPlayback();
+                }
+                @Override public void onBeginningOfSpeech() {
+                    if (current()) android.util.Log.i("VisionHUD", "Barge-in speech detected");
+                }
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
-                @Override public void onEndOfSpeech() {}
+                @Override public void onEndOfSpeech() {
+                    if (current()) android.util.Log.i("VisionHUD", "Barge-in speech ended");
+                }
                 @Override public void onPartialResults(Bundle b) {
                     if (!current()) return;
                     String heard = first(b);
-                    if (isInterruption(heard, spoken)) {
+                    boolean accepted = isInterruption(heard, spoken);
+                    android.util.Log.d("VisionHUD", "Barge-in partial length=" + heard.length() + " accepted=" + accepted);
+                    if (accepted || bargeActive) {
                         pauseOutput();
                         status.setText(heard);
                     }
@@ -339,6 +383,7 @@ final class PersonalAssistant {
                     if (!current()) return;
                     interruptionTerminal = true;
                     String heard = first(b);
+                    android.util.Log.i("VisionHUD", "Barge-in final length=" + heard.length());
                     if (isInterruption(heard, spoken)) {
                         pauseOutput();
                         finish(heard);
@@ -353,6 +398,7 @@ final class PersonalAssistant {
                 @Override public void onError(int error) {
                     if (!current()) return;
                     interruptionTerminal = true;
+                    android.util.Log.w("VisionHUD", "Barge-in STT error=" + error);
                     boolean interrupted = bargeActive;
                     stopInterruptionCapture();
                     if (interrupted) {
@@ -376,12 +422,14 @@ final class PersonalAssistant {
         } catch (RuntimeException error) {
             stopInterruptionCapture();
             android.util.Log.w("VisionHUD", "Voice interruption unavailable", error);
+            beginPendingPlayback();
         }
     }
 
     void interruptSpeech() {
         if (!busy || (speechFallback == null && !bargeActive)) return;
         utterance++;
+        clearPendingPlayback();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
         stopInterruptionCapture();

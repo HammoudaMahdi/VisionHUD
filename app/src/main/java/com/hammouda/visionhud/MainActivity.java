@@ -1090,8 +1090,10 @@ public class MainActivity extends AppCompatActivity {
                             assistant.listen(face, voiceStatus, query -> {
                                 if (destinationAssistantHide != hideDestinationAssistant
                                         || stage != SEARCH_DESTINATION || !resumed || isFinishing()) return;
-                                input.setText(query);
-                                input.setSelection(input.length());
+                                if (VoiceChoice.index(query) < 0 && VoiceChoice.scroll(query) == 0) {
+                                    input.setText(query);
+                                    input.setSelection(input.length());
+                                }
                                 searchDestinations(query, results, assistant::continueAfterSearch);
                             }, false, () -> finishDestinationAssistant(true), null);
                         });
@@ -1170,22 +1172,21 @@ public class MainActivity extends AppCompatActivity {
 
     private void searchDestinations(String query, LinearLayout results, java.util.function.Consumer<String> feedback) {
         String command = query.toLowerCase(java.util.Locale.GERMAN).trim().replaceAll("[.!?]+$", "");
-        String[] numbers = {"eins", "zwei", "drei", "vier", "fünf", "sechs"};
         if (feedback != null) {
-            for (int i = 0; i < numbers.length; i++) {
-                if (command.equals(numbers[i]) || command.equals(String.valueOf(i + 1))) {
-                    View item = results.getChildAt(i);
-                    if (item != null && item.isClickable()) item.performClick();
-                    else feedback.accept("Dieser Treffer ist nicht verfügbar.");
-                    return;
-                }
+            int number = VoiceChoice.index(query);
+            if (number > 0) {
+                View item = results.getChildAt(number - 1);
+                if (item != null && item.isClickable()) item.performClick();
+                else feedback.accept("Dieser Treffer ist nicht verfügbar. Nenne eine angezeigte Nummer oder ein Ziel.");
+                return;
             }
-            if (command.equals("scroll runter") || command.equals("scroll rauf") || command.equals("scroll hoch")) {
+            int scrollDirection = VoiceChoice.scroll(query);
+            if (scrollDirection != 0) {
                 android.view.ViewParent parent = results.getParent();
                 while (parent != null && !(parent instanceof android.widget.ScrollView)) parent = parent.getParent();
                 if (parent instanceof android.widget.ScrollView) {
                     android.widget.ScrollView scroll = (android.widget.ScrollView) parent;
-                    scroll.smoothScrollBy(0, command.endsWith("runter") ? dp(240) : -dp(240));
+                    scroll.smoothScrollBy(0, scrollDirection * dp(240));
                 }
                 feedback.accept("Sage eine Nummer, um einen Treffer auszuwählen.");
                 return;
@@ -1717,22 +1718,18 @@ public class MainActivity extends AppCompatActivity {
                     : "Die Route kann im Moment nicht geändert werden.";
         }
         if (!parkedResults.isEmpty()) {
-            if (intent.matches("weiter|nach unten|.*scroll.*(unten|weiter).*")) {
+            int scrollDirection = VoiceChoice.scroll(intent);
+            if (scrollDirection > 0) {
                 if (parkedResultPage + 3 < parkedResults.size()) parkedResultPage += 3;
                 return parkedResultsPage();
             }
-            if (intent.matches("zurück|nach oben|.*scroll.*(oben|zurück).*")) {
+            if (scrollDirection < 0) {
                 parkedResultPage = Math.max(0, parkedResultPage - 3);
                 return parkedResultsPage();
             }
-            java.util.regex.Matcher number = java.util.regex.Pattern.compile(
-                    "(?:nimm |wähle |nehme )?(?:nummer |ziel )?(1|2|3|4|5|6|eins|ein|zwei|drei|vier|fünf|sechs)").matcher(intent);
-            if (number.matches()) {
-                String value = number.group(1);
-                int index = value.matches("[1-6]") ? Integer.parseInt(value) :
-                        java.util.Arrays.asList("ein", "zwei", "drei", "vier", "fünf", "sechs").indexOf(value) + 1;
-                if (value.equals("eins")) index = 1;
-                if (index < 1 || index > parkedResults.size()) return "Diese Nummer gibt es nicht.";
+            int index = VoiceChoice.index(intent);
+            if (index > 0) {
+                if (index > parkedResults.size()) return "Diese Nummer gibt es nicht.";
                 Place place = parkedResults.get(index - 1);
                 String title = place.getTitle();
                 return selectParkedDestination(place.getGeoCoordinates(), title)

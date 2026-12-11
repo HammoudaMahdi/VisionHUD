@@ -25,7 +25,8 @@ final class PersonalAssistant {
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private SpeechRecognizer recognizer, interruptionRecognizer;
     private boolean captureTerminal, interruptionTerminal;
-    private Runnable interruptionRetry;
+    private Runnable interruptionRetry, interruptionDeadline;
+    private boolean bargeActive;
     private TextToSpeech tts;
     private boolean speechReady, busy, closed, knowledgeAllowed;
     private int generation, capture, silenceCount, utterance;
@@ -122,7 +123,7 @@ final class PersonalAssistant {
 
     private void remember(String role, String text) {
         history.add(new AiProvider.Turn(role, text));
-        while (history.size() > 12) history.remove(0);
+        while (history.size() > 16) history.remove(0);
     }
 
     /** Called only after the actual search callback; keeps the same session alive. */
@@ -184,7 +185,7 @@ final class PersonalAssistant {
         final int token = ++utterance;
         final String id = "assistant-" + session + "-" + token;
         Runnable next = () -> {
-            if (!valid(session) || utterance != token) return;
+            if (!valid(session) || utterance != token || bargeActive) return;
             utterance++;
             if (speechFallback != null) main.removeCallbacks(speechFallback);
             speechFallback = null;
@@ -211,11 +212,14 @@ final class PersonalAssistant {
             main.post(next);
     }
 
-    // Experimental parked-only barge-in. A recognized interruption stops TTS
-    // and restarts the normal listener. Never execute commands from this recognizer.
+    // Parked-only barge-in. Keep the same recognizer until the complete new utterance.
+    // Android STT owns its audio input: lexical echo rejection, not hardware AEC.
     private void stopInterruptionCapture() {
         if (interruptionRetry != null) main.removeCallbacks(interruptionRetry);
         interruptionRetry = null;
+        if (interruptionDeadline != null) main.removeCallbacks(interruptionDeadline);
+        interruptionDeadline = null;
+        bargeActive = false;
         SpeechRecognizer old = interruptionRecognizer;
         interruptionRecognizer = null;
         boolean terminal = interruptionTerminal;
@@ -225,7 +229,7 @@ final class PersonalAssistant {
 
     private boolean interruptionActive(int session, int token) {
         return valid(session) && utterance == token
-                && speechFallback != null;
+                && (speechFallback != null || bargeActive);
     }
 
     private static String speechWords(String text) {
@@ -241,6 +245,12 @@ final class PersonalAssistant {
         if (words.isEmpty()) return false;
         String output = " " + speechWords(spoken) + " ";
         if (output.contains(" " + words + " ")) return false;
+        // Reject recognition composed mostly of our own TTS words (speaker echo).
+        String[] heardWords = words.split(" ");
+        int repeated = 0;
+        for (String word : heardWords) if (output.contains(" " + word + " ")) repeated++;
+        if (heardWords.length >= 3 && repeated * 4 >= heardWords.length * 3) return false;
+        if (VoiceChoice.index(words) > 0 || VoiceChoice.scroll(words) != 0) return true;
         if (isSpokenAbort(words) || words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)")) return true;
         // Also react to a new question, not only to a stop keyword.
         // Require two distinct words not found in TTS to reduce speaker echo.
@@ -272,39 +282,72 @@ final class PersonalAssistant {
                 private boolean current() {
                     return interruptionRecognizer == active && interruptionActive(session, token);
                 }
-                private boolean handle(Bundle b) {
-                    if (!current() || !isInterruption(first(b), spoken)) return false;
-                    android.util.Log.i("VisionHUD", "Assistant voice interruption");
-                    if (isSpokenAbort(speechWords(first(b)))) endWith("Abgebrochen.");
-                    else if (interruptionTerminal && !speechWords(first(b)).matches("stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich")) {
-                        String heard = first(b);
-                        interruptSpeech();
-                        if (!knowledgeAllowed && result != null) {
-                            final int currentSession = generation;
-                            // Cancel the scheduled capture before dispatching the completed search command.
-                            main.postDelayed(() -> { if (valid(currentSession)) { stopCapture(); result.accept(heard); } }, 180);
+                private boolean stopOnly(String value) {
+                    return speechWords(value).matches("stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich");
+                }
+                private void pauseOutput() {
+                    if (bargeActive) return;
+                    bargeActive = true;
+                    if (speechFallback != null) main.removeCallbacks(speechFallback);
+                    speechFallback = null;
+                    if (tts != null) tts.stop();
+                    face.setState("listening");
+                    status.setText("Ich höre zu …");
+                    // No new recognizer here: its final transcript includes the beginning.
+                    interruptionDeadline = () -> {
+                        if (current() && bargeActive) {
+                            stopInterruptionCapture();
+                            startCapture(session);
                         }
-                    } else interruptSpeech();
-                    return true;
+                    };
+                    main.postDelayed(interruptionDeadline, 12000);
+                }
+                private void finish(String heard) {
+                    if (!current()) return;
+                    stopInterruptionCapture();
+                    utterance++;
+                    if (stopOnly(heard)) startCapture(session);
+                    else if (!heard.isEmpty() && heard.length() <= 1000)
+                        handleTranscript(session, heard);
+                    else startCapture(session);
                 }
                 @Override public void onReadyForSpeech(Bundle p) {}
                 @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {}
-                @Override public void onPartialResults(Bundle b) { handle(b); }
+                @Override public void onPartialResults(Bundle b) {
+                    if (!current()) return;
+                    String heard = first(b);
+                    if (isInterruption(heard, spoken)) {
+                        pauseOutput();
+                        status.setText(heard);
+                    }
+                }
                 @Override public void onResults(Bundle b) {
                     if (!current()) return;
                     interruptionTerminal = true;
-                    if (handle(b)) return;
-                    stopInterruptionCapture();
-                    retryInterruption(session, token, spoken);
+                    String heard = first(b);
+                    if (isInterruption(heard, spoken)) {
+                        pauseOutput();
+                        finish(heard);
+                    } else if (bargeActive) {
+                        // Never execute an action from an incomplete or echo-only transcript.
+                        finish("");
+                    } else {
+                        stopInterruptionCapture();
+                        retryInterruption(session, token, spoken);
+                    }
                 }
                 @Override public void onError(int error) {
                     if (!current()) return;
                     interruptionTerminal = true;
+                    boolean interrupted = bargeActive;
                     stopInterruptionCapture();
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    if (interrupted) {
+                        utterance++;
+                        startCapture(session);
+                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                             || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)
                         retryInterruption(session, token, spoken);
                     else android.util.Log.w("VisionHUD", "Voice interruption unavailable, error=" + error);
@@ -316,6 +359,8 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
             active.startListening(intent);
         } catch (RuntimeException error) {
             stopInterruptionCapture();
@@ -324,9 +369,9 @@ final class PersonalAssistant {
     }
 
     void interruptSpeech() {
-        if (!busy || speechFallback == null) return;
+        if (!busy || (speechFallback == null && !bargeActive)) return;
         utterance++;
-        main.removeCallbacks(speechFallback);
+        if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
         stopInterruptionCapture();
         if (tts != null) tts.stop();
@@ -428,121 +473,7 @@ final class PersonalAssistant {
                     handleTranscript(heard);
                 }
                 private void handleTranscript(String heard) {
-                    if (!current()) return;
-                    stopCapture();
-                    awaitingFollowup = false;
-                    hadAnswer = false;
-                    lastAnswerWasKnowledge = false;
-                    microphoneRetries = 0;
-                    if (isCancelCommand(heard)) {
-                        endWith("Abgebrochen.");
-                        return;
-                    }
-                    android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
-                    face.setState("thinking"); status.setText("Verstanden: " + heard);
-                    if (knowledgeAllowed && isHowAreYou(heard)) {
-                        silenceCount = 0;
-                        remember("user", heard);
-                        String answer = "Danke der Nachfrage! Ich bin bereit und helfe dir gerne weiter.";
-                        remember("assistant", answer);
-                        hadAnswer = true;
-                        speakThenListen(session, answer);
-                        return;
-                    }
-                    if (localSetting != null) {
-                        String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
-                        if (normalized.matches("(hi|hey|hallo|servus|guten morgen|guten tag|guten abend)")) {
-                            silenceCount = 0;
-                            remember("user", heard);
-                            String greeting = "Hallo! Wie kann ich dir helfen?";
-                            remember("assistant", greeting);
-                            hadAnswer = true;
-                            speakThenListen(session, greeting);
-                            return;
-                        }
-                        if (normalized.matches("danke|danke schön|dankeschön|vielen dank|danke dir|super gemacht|gut gemacht|du bist super|ich hab dich lieb|ich habe dich lieb")) {
-                            silenceCount = 0;
-                            remember("user", heard);
-                            String acknowledgement = "Danke!";
-                            remember("assistant", acknowledgement);
-                            hadAnswer = true;
-                            face.playAcknowledgement();
-                            speakThenListen(session, acknowledgement);
-                            return;
-                        }
-                        String confirmation = localSetting.apply(heard);
-                        if (confirmation != null) {
-                            silenceCount = 0;
-                            remember("user", heard);
-                            remember("assistant", confirmation);
-                            hadAnswer = true;
-                            speakThenListen(session, confirmation);
-                            return;
-                        }
-                    }
-                    // Common explicit navigation phrases bypass the model. The activity
-                    // resolves the search with HERE and requires a parked result selection.
-                    if (knowledgeAllowed) {
-                        java.util.regex.Matcher destination = java.util.regex.Pattern.compile(
-                                "^(?:(?:kannst du|könntest du|bitte)\\s+)*(?:fahr(?:e)? mich|bring(?:e)? mich|navigier(?:e)? mich|navigier(?:e)?|ich (?:möchte|will)|route)\\s+(?:bitte\\s+)?(?:(?:nach|zu|zum|zur|in|ins)\\s+)?(.+?)[.!?]*$",
-                                java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(heard.trim());
-                        if (destination.matches()) {
-                            String query = destination.group(1).trim();
-                            if (query.length() >= 3) {
-                                status.setText("Suche: " + query);
-                                result.accept(query);
-                                return;
-                            }
-                        }
-                    }
-                    AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);
-                    remember("user", heard);
-                    worker.submit(() -> {
-                        try {
-                            AiProvider.Reply reply = provider.respond(request);
-                            android.util.Log.i("VisionHUD", "Assistant AI action=" + reply.action);
-                            main.post(() -> {
-                                if (!valid(session)) return;
-                                if (knowledgeAllowed && reply.action == AiProvider.Action.CLARIFY) {
-                                    if (++silenceCount >= 2) {
-                                        endWith("Sprachsitzung beendet.");
-                                        return;
-                                    }
-                                } else silenceCount = 0;
-                                remember("assistant", reply.message);
-                                switch (reply.action) {
-                                    case SEARCH_DESTINATION:
-                                        status.setText("Suche: " + reply.query);
-                                        result.accept(reply.query);
-                                        break;
-                                    case ANSWER:
-                                        if (!knowledgeAllowed) {
-                                            endWith("Wissensmodus nicht aktiv.");
-                                            break;
-                                        }
-                                        hadAnswer = true;
-                                        lastAnswerWasKnowledge = true;
-                                        speakThenListen(session, reply.message);
-                                        break;
-                                    case CLARIFY:
-                                        speakThenListen(session, reply.message);
-                                        break;
-                                    case CANCEL:
-                                        endWith(reply.message);
-                                        break;
-                                }
-                            });
-                        } catch (Exception | LinkageError e) {
-                            android.util.Log.e("VisionHUD", "Assistant inference failed", e);
-                            main.post(() -> {
-                                if (valid(session)) {
-                                    if (e instanceof java.io.FileNotFoundException)
-                                        endWith("Gemma-Modell fehlt. Bitte Modell installieren oder Ziel manuell eingeben.");
-                                    else endWith("Lokale KI nicht verfügbar. Bitte erneut versuchen oder Ziel manuell eingeben.");
-                                }
-                            });
-                        }
-                    });
+                    if (current()) PersonalAssistant.this.handleTranscript(session, heard);
                 }
                 @Override public void onEvent(int t, Bundle b) {}
             });
@@ -559,6 +490,130 @@ final class PersonalAssistant {
             android.util.Log.e("VisionHUD", "Assistant microphone failed", e);
             endWith("Das Mikrofon konnte nicht gestartet werden. Bitte gib dein Ziel ein.");
         }
+    }
+
+    private void handleTranscript(int session, String heard) {
+        if (!valid(session)) return;
+        stopCapture();
+        awaitingFollowup = false;
+        hadAnswer = false;
+        lastAnswerWasKnowledge = false;
+        microphoneRetries = 0;
+        if (isCancelCommand(heard)) {
+            endWith("Abgebrochen.");
+            return;
+        }
+        android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
+        face.setState("thinking"); status.setText("Verstanden: " + heard);
+        if (!knowledgeAllowed && (VoiceChoice.index(heard) > 0 || VoiceChoice.scroll(heard) != 0)) {
+            remember("user", heard);
+            result.accept(heard);
+            return;
+        }
+        if (knowledgeAllowed && isHowAreYou(heard)) {
+            silenceCount = 0;
+            remember("user", heard);
+            String answer = "Danke der Nachfrage! Ich bin bereit und helfe dir gerne weiter.";
+            remember("assistant", answer);
+            hadAnswer = true;
+            speakThenListen(session, answer);
+            return;
+        }
+        if (localSetting != null) {
+            String normalized = heard.toLowerCase(Locale.GERMAN).replaceAll("[.!?]+$", "").trim();
+            if (normalized.matches("(hi|hey|hallo|servus|guten morgen|guten tag|guten abend)")) {
+                silenceCount = 0;
+                remember("user", heard);
+                String greeting = "Hallo! Wie kann ich dir helfen?";
+                remember("assistant", greeting);
+                hadAnswer = true;
+                speakThenListen(session, greeting);
+                return;
+            }
+            if (normalized.matches("danke|danke schön|dankeschön|vielen dank|danke dir|super gemacht|gut gemacht|du bist super|ich hab dich lieb|ich habe dich lieb")) {
+                silenceCount = 0;
+                remember("user", heard);
+                String acknowledgement = "Danke!";
+                remember("assistant", acknowledgement);
+                hadAnswer = true;
+                face.playAcknowledgement();
+                speakThenListen(session, acknowledgement);
+                return;
+            }
+            String confirmation = localSetting.apply(heard);
+            if (confirmation != null) {
+                silenceCount = 0;
+                remember("user", heard);
+                remember("assistant", confirmation);
+                hadAnswer = true;
+                speakThenListen(session, confirmation);
+                return;
+            }
+        }
+        // Common explicit navigation phrases bypass the model. The activity
+        // resolves the search with HERE and requires a parked result selection.
+        if (knowledgeAllowed) {
+            java.util.regex.Matcher destination = java.util.regex.Pattern.compile(
+                    "^(?:(?:kannst du|könntest du|bitte)\\s+)*(?:fahr(?:e)? mich|bring(?:e)? mich|navigier(?:e)? mich|navigier(?:e)?|route(?:\\s+nach)?|ich (?:möchte|will)\\s+(?:nach|zu|zum|zur|in|ins))\\s+(?:bitte\\s+)?(?:(?:nach|zu|zum|zur|in|ins)\\s+)?(.+?)[.!?]*$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE).matcher(heard.trim());
+            if (destination.matches()) {
+                String query = destination.group(1).trim();
+                if (query.length() >= 3) {
+                    remember("user", heard);
+                    status.setText("Suche: " + query);
+                    result.accept(query);
+                    return;
+                }
+            }
+        }
+        AiProvider.Request request = new AiProvider.Request(heard, history, knowledgeAllowed);
+        remember("user", heard);
+        worker.submit(() -> {
+            try {
+                AiProvider.Reply reply = provider.respond(request);
+                android.util.Log.i("VisionHUD", "Assistant AI action=" + reply.action);
+                main.post(() -> {
+                    if (!valid(session)) return;
+                    if (knowledgeAllowed && reply.action == AiProvider.Action.CLARIFY) {
+                        if (++silenceCount >= 2) {
+                            endWith("Sprachsitzung beendet.");
+                            return;
+                        }
+                    } else silenceCount = 0;
+                    remember("assistant", reply.message);
+                    switch (reply.action) {
+                        case SEARCH_DESTINATION:
+                            status.setText("Suche: " + reply.query);
+                            result.accept(reply.query);
+                            break;
+                        case ANSWER:
+                            if (!knowledgeAllowed) {
+                                endWith("Wissensmodus nicht aktiv.");
+                                break;
+                            }
+                            hadAnswer = true;
+                            lastAnswerWasKnowledge = true;
+                            speakThenListen(session, reply.message);
+                            break;
+                        case CLARIFY:
+                            speakThenListen(session, reply.message);
+                            break;
+                        case CANCEL:
+                            endWith(reply.message);
+                            break;
+                    }
+                });
+            } catch (Exception | LinkageError e) {
+                android.util.Log.e("VisionHUD", "Assistant inference failed", e);
+                main.post(() -> {
+                    if (valid(session)) {
+                        if (e instanceof java.io.FileNotFoundException)
+                            endWith("Gemma-Modell fehlt. Bitte Modell installieren oder Ziel manuell eingeben.");
+                        else endWith("Lokale KI nicht verfügbar. Bitte erneut versuchen oder Ziel manuell eingeben.");
+                    }
+                });
+            }
+        });
     }
 
     // Keep digits in the display; use natural German year pronunciation in TTS.

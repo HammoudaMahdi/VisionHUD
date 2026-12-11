@@ -29,6 +29,7 @@ public class VoiceChoiceTest {
         assertTrue(PersonalAssistant.isInterruption("Und wann kam das erste Auto?", "BMW wurde 1916 gegründet."));
         assertFalse(PersonalAssistant.isInterruption("BMW wurde 1916 gegründet", "BMW wurde 1916 gegründet."));
         assertTrue(PersonalAssistant.isInterruption("Nummer zwei", "Ich suche das Ziel."));
+        assertFalse(PersonalAssistant.isInterruption("1", "Sage eins für den ersten Treffer."));
     }
     @Test public void generatedDialogueIsNotSpoken() {
         AiProvider.Reply reply = GemmaLocalProvider.parseConversation("GPS nutzt Satelliten.\nNutzer: Und jetzt?");

@@ -203,7 +203,8 @@ final class PersonalAssistant {
                         startInterruptionCapture(session, token, spokenText(message));
                 });
             }
-            @Override public void onDone(String value) { if (id.equals(value)) main.post(next); }
+            // Short post-roll prevents cutting off speech beginning at the end of TTS.
+            @Override public void onDone(String value) { if (id.equals(value)) main.postDelayed(next, 450); }
             @Override public void onError(String value) { if (id.equals(value)) main.post(next); }
         });
         speechFallback = next;
@@ -250,7 +251,17 @@ final class PersonalAssistant {
         int repeated = 0;
         for (String word : heardWords) if (output.contains(" " + word + " ")) repeated++;
         if (heardWords.length >= 3 && repeated * 4 >= heardWords.length * 3) return false;
-        if (VoiceChoice.index(words) > 0 || VoiceChoice.scroll(words) != 0) return true;
+        int choice = VoiceChoice.index(words);
+        if (choice > 0) {
+            // STT may transcribe spoken "eins" as "1". Reject a single-token
+            // selection if the equivalent number is in the playback.
+            if (heardWords.length == 1) {
+                for (String word : speechWords(spoken).split(" "))
+                    if (VoiceChoice.index(word) == choice) return false;
+            }
+            return true;
+        }
+        if (VoiceChoice.scroll(words) != 0) return true;
         if (isSpokenAbort(words) || words.matches("(stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich)")) return true;
         // Also react to a new question, not only to a stop keyword.
         // Require two distinct words not found in TTS to reduce speaker echo.

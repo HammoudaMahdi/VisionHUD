@@ -22,6 +22,14 @@ public class SavedDestinationTest {
         }
     }
 
+    @Test public void wakeAndSavedDestinationInOneUtterance() {
+        assertEquals("home", VoiceChoice.savedWakeDestination("Hey BMW, bring mich nach Hause."));
+        assertEquals("work", VoiceChoice.savedWakeDestination("Hey BMW fahre mich zur Arbeit"));
+        assertNull(VoiceChoice.savedWakeDestination("Hey BMW"));
+        assertNull(VoiceChoice.savedWakeDestination("Bring mich nach Hause"));
+        assertNull(VoiceChoice.savedWakeDestination("Hey BMW was ist Arbeit?"));
+    }
+
     @Test public void providerPreservesAlias() {
         assertEquals("Zuhause", GemmaLocalProvider.destinationSearch("Bring mich nach Hause").query);
         assertEquals("Arbeit", GemmaLocalProvider.destinationSearch("Fahre mich zur Arbeit").query);

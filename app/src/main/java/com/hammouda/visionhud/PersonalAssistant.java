@@ -113,6 +113,12 @@ final class PersonalAssistant {
 
     void listen(AssistantFaceView face, TextView status, Consumer<String> result, boolean knowledgeAllowed,
                 Runnable sessionEnded, java.util.function.Function<String, String> localSetting) {
+        listen(face, status, result, knowledgeAllowed, sessionEnded, localSetting, null);
+    }
+
+    void listen(AssistantFaceView face, TextView status, Consumer<String> result, boolean knowledgeAllowed,
+                Runnable sessionEnded, java.util.function.Function<String, String> localSetting,
+                String initialTranscript) {
         cancel();
         if (closed) return;
         this.knowledgeAllowed = knowledgeAllowed;
@@ -121,7 +127,8 @@ final class PersonalAssistant {
         this.face = face; this.status = status; this.result = result;
         busy = true; silenceCount = 0; microphoneRetries = 0;
         hadAnswer = false; awaitingFollowup = false; lastAnswerWasKnowledge = false;
-        startCapture(generation);
+        if (initialTranscript != null) handleTranscript(generation, initialTranscript);
+        else startCapture(generation);
     }
 
     private void remember(String role, String text) {

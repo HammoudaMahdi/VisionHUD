@@ -39,6 +39,13 @@ final class VoiceChoice {
         if (n.matches("(?:zur |zu meiner |zu unserer |auf die |in die )?arbeit|(?:zum |zu meinem )?arbeitsplatz|(?:ins |in mein |in das )?büro")) return "work";
         return null;
     }
+    /** Only explicit wake prefix plus a complete saved-address command. */
+    static String savedWakeDestination(String value) {
+        String n = normalize(value);
+        String remainder = n.replaceFirst("^(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe|b m we|be em we) +", "");
+        if (remainder.equals(n)) return null;
+        return savedDestination(remainder);
+    }
     static String savedDestinationAlias(String key) {
         return "home".equals(key) ? "Zuhause" : "Arbeit";
     }

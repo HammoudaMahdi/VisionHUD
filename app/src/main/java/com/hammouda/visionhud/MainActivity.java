@@ -782,7 +782,8 @@ public class MainActivity extends AppCompatActivity {
         for (String key : new String[]{"home", "work"}) {
             LinearLayout row = new LinearLayout(this);
             content.addView(row);
-            addAction(row, (key.equals("home") ? "Heimatadresse" : "Arbeitsadresse") + " ändern",
+            addAction(row, (key.equals("home") ? "Heimatadresse" : "Arbeitsadresse")
+                            + (hasSavedDestination(key) ? " · gespeichert" : " · nicht gespeichert") + " · ändern",
                     false, () -> showAddressSetup(key, this::showHomeSettings));
         }
         String[] keys = {BRIGHTNESS, ALWAYS_MIRROR, MAP_DETAIL_MODE, VOICE_GUIDANCE, "wake_enabled", DND_OPT_IN};
@@ -1198,6 +1199,7 @@ public class MainActivity extends AppCompatActivity {
         }
         String key = VoiceChoice.savedDestination(query);
         if (key != null) {
+            android.util.Log.i("VisionHUD", "Saved destination initial: " + key + ", stored=" + hasSavedDestination(key));
             if (hasSavedDestination(key) && initializeHere()) {
                 selectInitialDestination(savedCoordinates(key), prefs.getString("saved_" + key + "_name", query));
                 selectOrientation(true);
@@ -1436,7 +1438,8 @@ public class MainActivity extends AppCompatActivity {
                 @Override public void onBufferReceived(byte[] b) {}
                 @Override public void onEndOfSpeech() {}
                 @Override public void onPartialResults(Bundle b) {
-                    if (wakeRecognizer == active && wakeWordMatches(b, true)) acceptWake(active);
+                    // Wait for the final utterance: activating on "Hey BMW" alone
+                    // can discard the saved-destination command that follows it.
                 }
                 @Override public void onEvent(int t, Bundle b) {}
                 @Override public void onError(int error) {
@@ -1459,8 +1462,9 @@ public class MainActivity extends AppCompatActivity {
                 }
                 @Override public void onResults(Bundle b) {
                     if (wakeRecognizer != active) return;
-                    if (wakeWordMatches(b, false)) {
-                        acceptWake(active);
+                    String saved = wakeSavedDestination(b);
+                    if (saved != null || wakeWordMatches(b, false)) {
+                        acceptWake(active, saved);
                     } else {
                         wakeTransientErrors = 0;
                         stopWakeRecognition();
@@ -1508,19 +1512,26 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
-    private void acceptWake(android.speech.SpeechRecognizer active) {
+    private String wakeSavedDestination(Bundle bundle) {
+        java.util.ArrayList<String> values = bundle == null ? null :
+                bundle.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+        // Only use the top hypothesis for direct saved-address actions.
+        return values == null || values.isEmpty() ? null : VoiceChoice.savedWakeDestination(values.get(0));
+    }
+
+    private void acceptWake(android.speech.SpeechRecognizer active, String saved) {
         if (wakeRecognizer != active || !canTestWake()) return;
         wakeTransientErrors = 0;
         stopWakeRecognition();
         android.util.Log.i("VisionHUD", "Wake result matched=true");
         wakeHandoff = () -> {
             wakeHandoff = null;
-            if (canTestWake()) showWakeAssistantTest();
+            if (canTestWake()) showWakeAssistantTest(saved);
         };
         handler.postDelayed(wakeHandoff, 300);
     }
 
-    private void showWakeAssistantTest() {
+    private void showWakeAssistantTest(String saved) {
         if (!canTestWake() || wakePanelVisible()) return;
         wakeAssistantFace.resetExitAnimation();
         // Only a successful wake word opens the panel. During stationary
@@ -1528,7 +1539,7 @@ public class MainActivity extends AppCompatActivity {
         placeWakePanel(mode != SPEED && (route == null || routePending || !mapSceneReady));
         wakeAssistantPanel.setVisibility(View.VISIBLE);
         wakeAssistantStatus.setText("");
-        playAssistantSound(this::startWakeDialogue);
+        playAssistantSound(() -> startWakeDialogue(saved));
     }
 
     private void releaseWakePlayer() {
@@ -1593,7 +1604,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void startWakeDialogue() {
+    private void startWakeDialogue(String saved) {
         if (!canTestWake() || !wakePanelVisible()) {
             stopWakeTest();
             return;
@@ -1610,7 +1621,8 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             finishWakeDialogue();
-        }, this::handleParkedAssistantSetting);
+        }, this::handleParkedAssistantSetting,
+                saved == null ? null : VoiceChoice.savedDestinationAlias(saved));
     }
 
     private void finishWakeDialogue() {
@@ -1711,10 +1723,16 @@ public class MainActivity extends AppCompatActivity {
 
     private String navigateToSavedDestination(String key) {
         String name = VoiceChoice.savedDestinationAlias(key);
+        android.util.Log.i("VisionHUD", "Saved destination HUD: " + key + ", stored=" + hasSavedDestination(key));
         if (!hasSavedDestination(key)) return "Die Adresse für " + name + " ist noch nicht gespeichert. Bitte hinterlege sie in den Einstellungen.";
-        return selectParkedDestination(savedCoordinates(key), name)
-                ? "Ich berechne die Route " + ("home".equals(key) ? "nach Hause." : "zur Arbeit.")
-                : "Die Route kann im Moment nicht geändert werden.";
+        if (!canTestWake() || !wakePanelVisible()) return "Die Zielwahl ist nur im bestätigten Stand verfügbar.";
+        if (mode == SPEED) return "Bitte wähle zuerst einen HUD-Modus mit Karte.";
+        if (!initializeHere()) return "Die HERE-Navigation ist nicht verfügbar.";
+        if (!selectParkedDestination(savedCoordinates(key), name)) return "Die Route kann im Moment nicht geändert werden.";
+        String target = "home".equals(key) ? "nach Hause" : "zur Arbeit";
+        android.util.Log.i("VisionHUD", "Saved destination selected: " + key + ", routing pending=" + routePending);
+        if (routePending) return "Ich berechne die Route " + target + ".";
+        return "Ziel " + name + " ausgewählt. Ich warte auf eine ausreichend genaue GPS-Position.";
     }
 
     private String handleParkedAssistantSetting(String transcript) {
@@ -1961,6 +1979,7 @@ public class MainActivity extends AppCompatActivity {
         GeoCoordinates origin = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
         routeAttempted = true;
         routePending = true;
+        android.util.Log.i("VisionHUD", "Navigation route request started");
         nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
         if (replacing) {
             if (voiceGuidance != null) voiceGuidance.suspend();
@@ -1975,6 +1994,7 @@ public class MainActivity extends AppCompatActivity {
                     routePending = false;
                     nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
                     if (error != null || routes == null || routes.isEmpty()) {
+                        android.util.Log.w("VisionHUD", "Navigation route failed: " + (error == null ? "empty" : error.name()));
                         if (replacing) {
                             showRouteStatus();
                         } else {
@@ -1985,6 +2005,7 @@ public class MainActivity extends AppCompatActivity {
                         }
                         return;
                     }
+                    android.util.Log.i("VisionHUD", "Navigation route received");
                     route = routes.get(0);
                     for (Route candidate : routes) {
                         if (candidate.getDuration().compareTo(route.getDuration()) < 0) route = candidate;

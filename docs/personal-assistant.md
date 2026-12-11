@@ -1,3 +1,14 @@
+## Quality update — December 2026
+
+Knowledge inference now has a 25-second UI deadline and an online bridge read timeout of 22 seconds (previously 70 seconds). Late callbacks are discarded, and failures produce a spoken clarification. Cloudflare guard/generation socket timeouts are 5/9 seconds; these are not guarantees of wall-clock response times. Both guard checks remain mandatory. No safety or activation setting has changed. Provider name and elapsed times are logged without transcripts. German year formatting is display-independent. Responses are prompted to be complete and admit uncertainty; no live search was added.
+
+A narrow local reference covers the reported BMW regression questions:
+- BMW company history and March 1929 first car in Berlin-Johannisthal: https://www.press.bmwgroup.com/deutschland/article/detail/T0292575DE/103-jahre-bmw-group-100-jahre-rekorde-und-siege
+- BMW iX3 50 xDrive maximum 806 km WLTP, official German model overview checked December 2026: https://www.bmw.de/de/neufahrzeuge/x/ix3/bmw-ix3.html . Other variants differ. This is a dated snapshot, not automatically refreshed.
+Only exact ordinary knowledge questions match. No vehicle controls are added.
+
+Unit tests added; run before device sign-off. Real API latency and stationary integration still require authorized testing.
+
 # VisionHUD Personal Assistant — Cloudflare Workers AI debug integration
 
 Cloudflare is the default *configured* chat provider, with Llama 3.3 70B and Llama Guard 3 input/output classification. Cloud requests are disabled until explicit server-side activation and debug app opt-in. The free Workers plan currently has a shared daily quota of 10,000 Neurons; keep the account on the free plan if avoiding usage charges. Do not upgrade or enable paid credits automatically. Moderation calls also consume quota. No real API request is made by this commit.

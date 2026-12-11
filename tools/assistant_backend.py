@@ -5,6 +5,7 @@ import urllib.request
 import urllib.error
 import socket
 import re
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 SCHEMA = {"type":"object","properties":{
@@ -33,11 +34,11 @@ def validate_result(result):
     return {"status": kind, "query": query if kind == "destination" else ""}
 
 
-def request_json(url, payload, key):
+def request_json(url, payload, key, timeout=22):
     request = urllib.request.Request(url, data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST")
-    with urllib.request.urlopen(request, timeout=22) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.load(response)
 
 
@@ -85,8 +86,8 @@ def extract(transcript):
 
 
 CHAT_INSTRUCTIONS = """You are VisionHUD, an informational German-language voice assistant
-for a teenage user. Respond naturally in German in 1-3 complete short sentences.
-Use prior dialogue for follow-ups. Acknowledge uncertainty; never invent facts.
+for a teenage user. Answer the actual question first in natural German, in up to 3 complete sentences and at most 420 characters.
+Use prior dialogue for follow-ups. Never guess a date, number, specification or location. If a model/version is ambiguous, ask a specific clarifying question. When a current fact cannot be verified, explicitly state this limitation. Use digits for years and quantities; never mix spelled-out and numeric parts of the same number. Do not silently omit requested information.
 You have no live web, sensor, address-book or vehicle access. Never claim to execute
 navigation, calls, settings or any other action. Do not request personal data.
 Keep responses age-appropriate: no sexualized content, romantic roleplay, graphic violence,
@@ -167,15 +168,22 @@ def cloudflare_response(model, messages, max_tokens):
         raise ValueError("Cloudflare configuration unavailable")
     if model not in (CF_CHAT_MODEL, CF_GUARD_MODEL):
         raise ValueError("Unapproved model")
-    payload = request_json(
-        "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/" + model,
-        {"messages": messages, "max_tokens": max_tokens, "temperature": 0.1, "stream": False},
-        token)
+    started = time.monotonic()
+    try:
+        payload = request_json(
+            "https://api.cloudflare.com/client/v4/accounts/" + account + "/ai/run/" + model,
+            {"messages": messages, "max_tokens": max_tokens, "temperature": 0.1, "stream": False},
+            token, timeout=5 if model == CF_GUARD_MODEL else 9)
+    finally:
+        stage = "guard" if model == CF_GUARD_MODEL else "generation"
+        print("[VisionHUD] " + stage + " durationMs=" + str(round((time.monotonic() - started) * 1000)), flush=True)
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError("Cloudflare request failed")
     result = payload.get("result")
     if not isinstance(result, dict):
         raise ValueError("Invalid Cloudflare result")
+    if result.get("finish_reason") in ("length", "max_tokens"):
+        raise ValueError("Incomplete Cloudflare response")
     value = result.get("response")
     if not isinstance(value, str) or not value.strip():
         raise ValueError("Invalid Cloudflare response")
@@ -186,6 +194,15 @@ def cloudflare_safe(messages):
     # Fail closed on missing, ambiguous or unsafe classification.
     return verdict == "safe"
 
+def complete_answer(answer):
+    if len(answer) <= 480:
+        return answer
+    # Prefer whole sentences, not a cut-off fact or number.
+    endings = [m.end() for m in re.finditer(r"[.!?](?=\s|$)", answer[:480])]
+    if endings:
+        return answer[:endings[-1]].strip() + (" Weitere Details auf Nachfrage." if endings[-1] <= 450 else "")
+    return "Die Antwort war zu lang. Bitte frage nach einem einzelnen Detail."
+
 def cloudflare_chat(messages):
     # Guard the complete input dialogue. No unfiltered fallback on failure.
     if not cloudflare_safe(messages):
@@ -195,8 +212,7 @@ def cloudflare_chat(messages):
     answer = " ".join(answer.split())
     if not answer:
         raise ValueError("Empty chat response")
-    if len(answer) > 480:
-        answer = answer[:477].rsplit(" ", 1)[0] + " …"
+    answer = complete_answer(answer)
     if not cloudflare_safe(messages + [{"role": "assistant", "content": answer}]):
         return {"answer": SAFE_REPLY}
     return {"answer": answer}
@@ -239,13 +255,14 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, TypeError, AttributeError):
             self.reply(400, {"error": "invalid_input"})
             return
+        started = time.monotonic()
         try:
             result = chat(messages)
         except Exception as error:
             print("[VisionHUD] Chat request failed: " + type(error).__name__, flush=True)
             self.reply(502, {"error": "chat_unavailable"})
             return
-        print("[VisionHUD] Chat completed", flush=True)
+        print("[VisionHUD] Chat completed durationMs=" + str(round((time.monotonic() - started) * 1000)), flush=True)
         self.reply(200, result)
 
     def do_POST(self):

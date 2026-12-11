@@ -89,6 +89,12 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(backend.cloudflare_chat([{"role": "user", "content": "test"}]),
                          {"answer": backend.SAFE_REPLY})
 
+    def test_complete_answer_preserves_whole_sentences(self):
+        self.assertEqual(backend.complete_answer("Kurze Antwort."), "Kurze Antwort.")
+        self.assertEqual(backend.complete_answer("Erste Antwort. " + "x" * 500),
+                         "Erste Antwort. Weitere Details auf Nachfrage.")
+        self.assertIn("zu lang", backend.complete_answer("x" * 500))
+
     def test_invalid_result(self):
         for result in (None, {}, {"status": "bad", "query": "x"},
                        {"status": "destination", "query": ""}):

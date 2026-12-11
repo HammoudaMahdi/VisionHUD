@@ -37,7 +37,9 @@ final class PersonalAssistant {
     private TextView status;
     private Consumer<String> result;
     private static final long INPUT_SILENCE_MS = 2000L;
-    private Runnable speechFallback, captureTimeout;
+    private Runnable speechFallback, captureTimeout, inferenceDeadline;
+    private java.util.concurrent.Future<?> inferenceTask;
+    private int inferenceToken;
     private int microphoneRetries;
     private boolean hadAnswer, awaitingFollowup, lastAnswerWasKnowledge;
     private Runnable sessionEnded;
@@ -86,7 +88,7 @@ final class PersonalAssistant {
     }
 
     void cancel() {
-        generation++; busy = false; stopCapture(); stopInterruptionCapture();
+        generation++; busy = false; cancelInference(); stopCapture(); stopInterruptionCapture();
         clearPendingPlayback();
         if (speechFallback != null) main.removeCallbacks(speechFallback);
         speechFallback = null;
@@ -560,6 +562,23 @@ final class PersonalAssistant {
         }
     }
 
+    private void cancelInference() {
+        inferenceToken++;
+        if (inferenceDeadline != null) main.removeCallbacks(inferenceDeadline);
+        inferenceDeadline = null;
+        if (inferenceTask != null) inferenceTask.cancel(true);
+        inferenceTask = null;
+    }
+
+    private boolean finishInference(int session, int token) {
+        if (!valid(session) || token != inferenceToken) return false;
+        if (inferenceDeadline != null) main.removeCallbacks(inferenceDeadline);
+        inferenceDeadline = null;
+        inferenceTask = null;
+        inferenceToken++;
+        return true;
+    }
+
     private void handleTranscript(int session, String heard) {
         if (!valid(session)) return;
         stopCapture();
@@ -659,20 +678,47 @@ final class PersonalAssistant {
                 }
             }
         }
+        if (knowledgeAllowed) {
+            String fact = VerifiedKnowledge.answer(heard);
+            if (fact != null) {
+                remember("user", heard);
+                remember("assistant", fact);
+                knowledgeHistory.add(new AiProvider.Turn("user", heard));
+                knowledgeHistory.add(new AiProvider.Turn("assistant", fact));
+                while (knowledgeHistory.size() > 6) knowledgeHistory.remove(0);
+                silenceCount = 0;
+                hadAnswer = true;
+                lastAnswerWasKnowledge = true;
+                speakThenListen(session, fact);
+                return;
+            }
+        }
         AiProvider.Request request = new AiProvider.Request(heard, knowledgeAllowed && provider instanceof OnlineAssistantProvider ? knowledgeHistory : history, knowledgeAllowed);
         remember("user", heard);
-        worker.submit(() -> {
+        cancelInference();
+        final int requestToken = inferenceToken;
+        final long started = android.os.SystemClock.elapsedRealtime();
+        final String providerName = provider.getClass().getSimpleName();
+        android.util.Log.i("VisionHUD", "Assistant provider=" + providerName);
+        if (knowledgeAllowed) {
+            inferenceDeadline = () -> {
+                if (!valid(session) || requestToken != inferenceToken) return;
+                cancelInference();
+                android.util.Log.w("VisionHUD", "Assistant inference deadline");
+                silenceCount = 0;
+                hadAnswer = true;
+                speakThenListen(session, "Die Antwort dauert gerade zu lange. Bitte versuche es erneut.");
+            };
+            main.postDelayed(inferenceDeadline, 25000);
+        }
+        inferenceTask = worker.submit(() -> {
             try {
                 AiProvider.Reply reply = provider.respond(request);
-                android.util.Log.i("VisionHUD", "Assistant AI action=" + reply.action);
+                android.util.Log.i("VisionHUD", "Assistant AI action=" + reply.action
+                        + " durationMs=" + (android.os.SystemClock.elapsedRealtime() - started));
                 main.post(() -> {
-                    if (!valid(session)) return;
-                    if (knowledgeAllowed && reply.action == AiProvider.Action.CLARIFY) {
-                        if (++silenceCount >= 2) {
-                            endWith("Sprachsitzung beendet.");
-                            return;
-                        }
-                    } else silenceCount = 0;
+                    if (!finishInference(session, requestToken)) return;
+                    silenceCount = 0;
                     remember("assistant", reply.message);
                     switch (reply.action) {
                         case SEARCH_DESTINATION:
@@ -692,7 +738,10 @@ final class PersonalAssistant {
                             speakThenListen(session, reply.message);
                             break;
                         case CLARIFY:
-                            speakThenListen(session, reply.message);
+                            hadAnswer = true;
+                            speakThenListen(session, reply.message.isEmpty()
+                                    ? "Ich konnte keine Antwort ermitteln. Bitte formuliere die Frage erneut."
+                                    : reply.message);
                             break;
                         case CANCEL:
                             endWith(reply.message);
@@ -702,35 +751,21 @@ final class PersonalAssistant {
             } catch (Exception | LinkageError e) {
                 android.util.Log.e("VisionHUD", "Assistant inference failed", e);
                 main.post(() -> {
-                    if (valid(session)) {
-                        if (e instanceof java.io.FileNotFoundException)
-                            endWith("Gemma-Modell fehlt. Bitte Modell installieren oder Ziel manuell eingeben.");
-                        else endWith("Lokale KI nicht verfügbar. Bitte erneut versuchen oder Ziel manuell eingeben.");
+                    if (finishInference(session, requestToken)) {
+                        String message = e instanceof java.io.FileNotFoundException
+                                ? "Das lokale KI-Modell fehlt."
+                                : "Die KI konnte gerade keine Antwort liefern. Bitte versuche es erneut.";
+                        hadAnswer = true;
+                        speakThenListen(session, message);
                     }
                 });
             }
         });
     }
 
-    // Keep digits in the display; use natural German year pronunciation in TTS.
+    // Keep digits in the display; normalize years only for speech.
     static String spokenText(String text) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile(
-                "(?<![\\p{L}\\d.,])(?:1[1-9]\\d{2})(?![\\p{L}\\d]|[.,]\\d)").matcher(text);
-        StringBuffer out = new StringBuffer();
-        while (m.find()) {
-            int value = Integer.parseInt(m.group());
-            // Four-digit values in this historical range are pronounced as hundreds.
-            // German TTS reads the remaining two digits as a separate number.
-            String[] small = {"", "ein", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun",
-                    "zehn", "elf", "zwölf", "dreizehn", "vierzehn", "fünfzehn", "sechzehn", "siebzehn", "achtzehn", "neunzehn"};
-            String[] tens = {"", "", "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig"};
-            int tail = value % 100;
-            String suffix = tail < 20 ? (tail == 1 ? "eins" : small[tail])
-                    : (tail % 10 == 0 ? "" : small[tail % 10] + "und") + tens[tail / 10];
-            m.appendReplacement(out, small[value / 100] + "hundert" + suffix);
-        }
-        m.appendTail(out);
-        return out.toString();
+        return SpeechNumbers.normalize(text);
     }
 
     private static String first(Bundle b) {

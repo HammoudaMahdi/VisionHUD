@@ -53,7 +53,7 @@ final class OnlineAssistantProvider implements AiProvider {
             connection = (HttpURLConnection) new URL(ENDPOINT).openConnection();
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(2500);
-            connection.setReadTimeout(70000);
+            connection.setReadTimeout(22000);
             connection.setRequestMethod("POST");
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setDoOutput(true);

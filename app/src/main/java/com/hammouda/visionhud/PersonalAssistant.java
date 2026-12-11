@@ -571,6 +571,24 @@ final class PersonalAssistant {
         }
         android.util.Log.i("VisionHUD", "Assistant STT result received, length=" + heard.length());
         face.setState("thinking"); status.setText("Verstanden: " + heard);
+        // Saved-address keywords always have priority over AI and other settings.
+        String saved = VoiceChoice.savedDestination(heard);
+        if (saved != null) {
+            silenceCount = 0;
+            remember("user", heard);
+            android.util.Log.i("VisionHUD", "Saved address voice intent=" + saved);
+            if (knowledgeAllowed && localSetting != null) {
+                String confirmation = localSetting.apply(VoiceChoice.savedDestinationAlias(saved));
+                if (confirmation != null) {
+                    remember("assistant", confirmation);
+                    hadAnswer = true;
+                    speakThenListen(session, confirmation);
+                    return;
+                }
+            }
+            result.accept(VoiceChoice.savedDestinationAlias(saved));
+            return;
+        }
         if (!knowledgeAllowed && (VoiceChoice.index(heard) > 0 || VoiceChoice.scroll(heard) != 0)) {
             remember("user", heard);
             result.accept(heard);
@@ -615,14 +633,6 @@ final class PersonalAssistant {
                 speakThenListen(session, confirmation);
                 return;
             }
-        }
-        // Resolve personal address aliases before a generic navigation parser can
-        // strip "nach" or "zur" and accidentally send a saved destination to HERE.
-        String saved = VoiceChoice.savedDestination(heard);
-        if (saved != null) {
-            remember("user", heard);
-            result.accept(VoiceChoice.savedDestinationAlias(saved));
-            return;
         }
         // Common explicit navigation phrases bypass the model. The activity
         // resolves the search with HERE and requires a parked result selection.

@@ -30,6 +30,25 @@ public class SavedDestinationTest {
         assertNull(VoiceChoice.savedWakeDestination("Hey BMW was ist Arbeit?"));
     }
 
+    @Test public void flexibleKeywordsAndGuardrails() {
+        for (String phrase : new String[]{"Fahre mich jetzt bitte direkt nach Hause zurück",
+                "Kannst du bitte für mich die Route nach Hause starten",
+                "Ich würde gerne so schnell wie möglich nach Hause fahren",
+                "Hey BMW bring uns doch jetzt nach Hause", "Nach Hause bitte"}) {
+            assertEquals(phrase, "home", VoiceChoice.savedDestination(phrase));
+        }
+        for (String phrase : new String[]{"Ich muss jetzt gleich zur Arbeit",
+                "Kannst du mich bitte schnell zur Arbeit bringen",
+                "Fahre mich bitte direkt zur Arbeit", "Arbeit bitte"}) {
+            assertEquals(phrase, "work", VoiceChoice.savedDestination(phrase));
+        }
+        for (String phrase : new String[]{"Ich möchte nicht nach Hause",
+                "Was bedeutet Arbeit", "Wie lange dauert der Weg nach Hause",
+                "Fahre mich nach Hause oder zur Arbeit", "Fahre mich zur Arbeit von Peter"}) {
+            assertNull(phrase, VoiceChoice.savedDestination(phrase));
+        }
+    }
+
     @Test public void providerPreservesAlias() {
         assertEquals("Zuhause", GemmaLocalProvider.destinationSearch("Bring mich nach Hause").query);
         assertEquals("Arbeit", GemmaLocalProvider.destinationSearch("Fahre mich zur Arbeit").query);

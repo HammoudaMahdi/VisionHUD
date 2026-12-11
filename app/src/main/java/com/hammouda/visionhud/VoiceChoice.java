@@ -28,15 +28,28 @@ final class VoiceChoice {
         if (n.matches("sechs|sechste[nrs]?")) return 6;
         return -1;
     }
-    /** Match a saved address only when the entire utterance expresses that destination. */
+    private static final Pattern HOME_WORDS = Pattern.compile("\\b(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|heim)\\b");
+    private static final Pattern WORK_WORDS = Pattern.compile("\\b(?:zur arbeit|zu (?:meiner|unserer) arbeit|auf die arbeit|in die arbeit|zum arbeitsplatz|ins büro|in mein büro)\\b");
+    private static final Pattern NAV_WORDS = Pattern.compile("\\b(?:fahr\\w*|bring\\w*|navigier\\w*|route|navigation|weg|möchte|will|muss|gehen|geh|ziel)\\b", Pattern.UNICODE_CHARACTER_CLASS);
+    /** Match keywords anywhere in a navigation request, not just fixed sentence forms. */
     static String savedDestination(String value) {
-        String n = normalize(value)
-                .replaceFirst("^(?:(?:hey bmw|kannst du|könntest du|würdest du|bitte) )+", "")
-                .replaceAll("(^| )bitte(?= |$)", " ").trim().replaceAll(" +", " ");
-        n = n.replaceFirst("^(?:mich|uns) (.+) (?:fahren|bringen|navigieren)$", "$1");
-        n = n.replaceFirst("^(?:fahr(?:e)?(?: mich| uns)?|bring(?:e)?(?: mich| uns)?|navigier(?:e)?(?: mich| uns)?|ich (?:möchte|will)|route|starte (?:die )?navigation|such(?:e)?|zeig(?:e)? mir (?:den weg|die route)) +", "");
-        if (n.matches("(?:nach |zu mir nach |zu uns nach )?(?:hause|haus|zuhause|zu hause|heim)|(?:zu )?mir nach hause")) return "home";
-        if (n.matches("(?:zur |zu meiner |zu unserer |auf die |in die )?arbeit|(?:zum |zu meinem )?arbeitsplatz|(?:ins |in mein |in das )?büro")) return "work";
+        String n = normalize(value).replaceFirst("^(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe) +", "");
+        if (n.isEmpty()) return null;
+        // Never start a route on a negation, information question or ambiguous pair.
+        if (n.matches(".*\\b(?:nicht|kein(?:e|en|em|er|es)?|niemals|statt|anstatt|abbrechen|abbruch)\\b.*")
+                || n.matches("^(?:was|warum|wieso|weshalb|wann|wo|wer|wie|welche[nrs]?)\\b.*")
+                || n.matches(".*\\b(?:arbeit|arbeitsplatz|büro|hause|haus|zuhause|heim) (?:von|in|bei)\\b.*"))
+            return null;
+        boolean home = HOME_WORDS.matcher(n).find() || n.matches("(?:bitte )?(?:hause|haus)(?: bitte)?");
+        boolean work = WORK_WORDS.matcher(n).find() || n.matches("(?:bitte )?(?:arbeit|arbeitsplatz|büro)(?: bitte)?");
+        boolean navigation = NAV_WORDS.matcher(n).find();
+        if (navigation) {
+            home |= n.matches(".*\\b(?:hause|zuhause|heim)\\b.*");
+            work |= n.matches(".*\\b(?:arbeit|arbeitsplatz|büro)\\b.*");
+        }
+        if (home == work) return null;
+        if (navigation || n.matches("(?:bitte |jetzt |direkt |einfach |dann |schnell )*(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|heim|hause|haus|zur arbeit|arbeit|arbeitsplatz|zum arbeitsplatz|ins büro|büro)(?: bitte| jetzt| direkt| zurück| fahren| navigieren| bringen)*"))
+            return home ? "home" : "work";
         return null;
     }
     /** Only explicit wake prefix plus a complete saved-address command. */

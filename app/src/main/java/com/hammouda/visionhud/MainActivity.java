@@ -431,7 +431,8 @@ public class MainActivity extends AppCompatActivity {
     };
     private Route route;
     private boolean routePending;
-    private boolean approximateRoute;
+    private boolean approximateRoute, pendingApproximateRoute;
+    private final Runnable retryRoute = this::retryRouteWhenReady;
     private int approximateRouteAccuracy;
     private static final float MAX_NETWORK_PLANNING_ACCURACY = 5000f;
     private MapPolyline routeLine;
@@ -476,7 +477,7 @@ public class MainActivity extends AppCompatActivity {
             boolean switchingToGps = !usableGpsFix(latestFix);
             latestFix = new Location(location);
             if (switchingToGps) {
-                discardApproximateRoute();
+                prepareGpsRouteUpgrade();
                 android.util.Log.i("VisionHUD", "Positioning: GPS acquired");
                 clearPositionMessage();
                 speedStatus.setText(gnssStatusLabel());
@@ -1202,15 +1203,19 @@ public class MainActivity extends AppCompatActivity {
         embedded3d.setVisibility(View.VISIBLE);
         if (!wakePanelVisible() || !wakeInMapArea) embedded3d.bringToFront();
         else wakeAssistantPanel.bringToFront();
-        if (!usableGpsFix(latestFix) && approximateRoute && route != null && !routePending) {
+        if (approximateRoute && route != null) {
             if (ensureEmbeddedRouteGeometry()) {
-                embedded3d.setApproximateRoutePreview(embedded3dGeometry, approximateRouteAccuracy);
+                String source = usableGpsFix(latestFix) ? "Route wird aktualisiert"
+                        : freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
+                        ? "Netzwerk ±" + approximateRouteAccuracy + " m"
+                        : "Letzte Routenvorschau · Standort wird aktualisiert";
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, source);
             } else {
                 embedded3d.setPreviewStatus("HERE-Geometrie nicht verfügbar");
             }
             return;
         }
-        if (!usableGpsFix(latestFix) && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
+        if (route == null && !usableGpsFix(latestFix) && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
             embedded3d.setPreviewStatus(routePending ? "3D-Route wird berechnet …"
                     : networkFix.getAccuracy() > MAX_NETWORK_PLANNING_ACCURACY
                     ? "Netzwerkposition zu ungenau für Route"
@@ -1223,17 +1228,27 @@ public class MainActivity extends AppCompatActivity {
                 && Float.isFinite(latestFix.getAccuracy()) && latestFix.getAccuracy() > 0
                 && latestFix.getAccuracy() <= 15;
         if (!parked) {
-            embedded3d.setPreviewStatus(latestFix != null && latestFix.hasSpeed()
-                    && latestFix.getSpeed() > 0f ? "3D-Vorschau nur im Stand" : positioningMessage());
+            if (latestFix != null && latestFix.hasSpeed() && latestFix.getSpeed() > 0f) {
+                embedded3d.setPreviewStatus("3D-Vorschau nur im Stand");
+            } else if (route != null && ensureEmbeddedRouteGeometry()) {
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, usableGpsFix(latestFix)
+                        ? "GNSS · Stand wird geprüft" : "Letzte Route · Standort wird aktualisiert");
+            } else {
+                embedded3d.setPreviewStatus(routePending ? "3D-Route wird berechnet …" : positioningMessage());
+            }
             return;
         }
         if (route == null || routePending || offRoute || voiceGuidance == null) {
-            embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
+            if (route != null && ensureEmbeddedRouteGeometry()) {
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, "Route wird geprüft");
+            } else embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
             return;
         }
         double fraction = voiceGuidance.remainingFraction(latestFix);
         if (!Double.isFinite(fraction)) {
-            embedded3d.setPreviewStatus("GPS-Position auf Route wird geprüft …");
+            if (ensureEmbeddedRouteGeometry())
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, "GNSS-Position wird geprüft");
+            else embedded3d.setPreviewStatus("GPS-Position auf Route wird geprüft …");
             return;
         }
         if (!ensureEmbeddedRouteGeometry()) {
@@ -2236,29 +2251,30 @@ public class MainActivity extends AppCompatActivity {
         updateEmbedded3d();
     }
 
-    private void discardApproximateRoute() {
-        if (!approximateRoute) return;
-        routeGeneration++;
-        approximateRoute = false;
-        approximateRouteAccuracy = 0;
-        routePending = false;
-        route = null;
-        routeAttempted = false;
-        routeVertices = java.util.Collections.emptyList();
-        nextRouteRequestAt = 0;
-        if (voiceGuidance != null) voiceGuidance.clearRoute();
-        speedLimitProvider.clear();
-        if (hereMap != null && routeLine != null) {
-            try { hereMap.getMapScene().removeMapPolyline(routeLine); }
-            catch (RuntimeException ignored) {}
+    private void prepareGpsRouteUpgrade() {
+        // Keep the displayed route until its GPS replacement is ready.
+        if (routePending && pendingApproximateRoute) {
+            routeGeneration++;
+            routePending = false;
+            pendingApproximateRoute = false;
         }
-        routeLine = null;
-        updateRouteSummary();
+        if (approximateRoute || route == null) nextRouteRequestAt = 0;
+    }
+
+    private void retryRouteWhenReady() {
+        if (foregroundStarted && resumed && stage == HUD) requestRouteIfReady();
+    }
+
+    private void scheduleRouteRetry() {
+        handler.removeCallbacks(retryRoute);
+        if (foregroundStarted && stage == HUD) handler.postDelayed(retryRoute, ROUTE_RETRY_MS);
     }
 
     private void resetNavigationTracking() {
         approximateRoute = false;
+        pendingApproximateRoute = false;
         approximateRouteAccuracy = 0;
+        handler.removeCallbacks(retryRoute);
         if (embedded3d != null) embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
         embedded3dSource = null;
         embedded3dGeometry = null;
@@ -2312,22 +2328,24 @@ public class MainActivity extends AppCompatActivity {
     private void requestRouteIfReady() {
         if (mode == SPEED || stage != HUD || destination == null || routingEngine == null) return;
         boolean gps = usableGpsFix(latestFix);
-        if (gps) discardApproximateRoute();
+        if (gps && routePending && pendingApproximateRoute) prepareGpsRouteUpgrade();
         Location originFix = gps ? latestFix : networkFix;
         if (!gps && (!freshWarmFix(originFix, NETWORK_FIX_TIMEOUT_MS)
                 || originFix.getAccuracy() > MAX_NETWORK_PLANNING_ACCURACY)) {
             android.util.Log.i("VisionHUD", "Route waiting for usable positioning fix");
             return;
         }
-        if (gps) checkRouteDeviation(latestFix);
-        if (route != null && gps) showRouteStatus();
-        if (routePending || (route != null && !offRoute)
+        boolean upgrading = gps && approximateRoute;
+        if (gps && !approximateRoute) checkRouteDeviation(latestFix);
+        if (route != null && gps && !approximateRoute) showRouteStatus();
+        if (routePending || (route != null && !offRoute && !upgrading)
                 || SystemClock.elapsedRealtime() < nextRouteRequestAt) return;
         final boolean replacing = route != null;
         TextView message = findViewById(R.id.map_message);
         GeoCoordinates origin = new GeoCoordinates(originFix.getLatitude(), originFix.getLongitude());
-        approximateRoute = !gps;
-        approximateRouteAccuracy = gps ? 0 : Math.round(originFix.getAccuracy());
+        final boolean requestApproximate = !gps;
+        final int requestAccuracy = gps ? 0 : Math.round(originFix.getAccuracy());
+        pendingApproximateRoute = requestApproximate;
         routeAttempted = true;
         routePending = true;
         android.util.Log.i("VisionHUD", "Navigation route request started: "
@@ -2335,7 +2353,7 @@ public class MainActivity extends AppCompatActivity {
         nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
         if (replacing) {
             if (voiceGuidance != null) voiceGuidance.suspend();
-            showRouteStatus();
+            if (!approximateRoute) showRouteStatus();
         }
         int generation = ++routeGeneration;
         RoutingOptions options = new RoutingOptions();
@@ -2346,20 +2364,25 @@ public class MainActivity extends AppCompatActivity {
                     if (isDestroyed() || isFinishing() || stage != HUD || generation != routeGeneration) return;
                     try {
                     routePending = false;
+                    pendingApproximateRoute = false;
                     nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
                     if (error != null || routes == null || routes.isEmpty()) {
                         android.util.Log.w("VisionHUD", "Navigation route failed: " + (error == null ? "empty" : error.name()));
                         if (replacing) {
-                            showRouteStatus();
+                            if (!approximateRoute) showRouteStatus();
                         } else {
                             message.setGravity(Gravity.CENTER);
                             message.setVisibility(View.VISIBLE);
                             message.setText("Keine Route verfügbar · neuer Versuch folgt"
                                     + (error == null ? "" : "\n" + error.name()));
                         }
+                        scheduleRouteRetry();
+                        updateEmbedded3d();
                         return;
                     }
                     android.util.Log.i("VisionHUD", "Navigation route received");
+                    approximateRoute = requestApproximate;
+                    approximateRouteAccuracy = requestAccuracy;
                     route = routes.get(0);
                     for (Route candidate : routes) {
                         if (candidate.getDuration().compareTo(route.getDuration()) < 0) route = candidate;
@@ -2397,8 +2420,11 @@ public class MainActivity extends AppCompatActivity {
         android.util.Log.e("VisionHUD", "Route calculation or result processing failed", failure);
         if (generation != routeGeneration || isDestroyed() || isFinishing()) return;
         routePending = false;
-        route = null;
-        routeVertices = java.util.Collections.emptyList();
+        pendingApproximateRoute = false;
+        if (!approximateRoute) {
+            route = null;
+            routeVertices = java.util.Collections.emptyList();
+        }
         if (voiceGuidance != null) voiceGuidance.clearRoute();
         speedLimitProvider.clear();
         nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
@@ -2406,6 +2432,8 @@ public class MainActivity extends AppCompatActivity {
             message.setVisibility(View.VISIBLE);
             message.setText("Navigation fehlgeschlagen · neuer Versuch folgt");
         }
+        scheduleRouteRetry();
+        updateEmbedded3d();
     }
 
     private void showDestinationMarker(MapView map) {
@@ -3037,6 +3065,7 @@ public class MainActivity extends AppCompatActivity {
         stopPositionAnimation(true);
         if (voiceGuidance != null) voiceGuidance.suspend();
         handler.removeCallbacks(expireFix);
+        handler.removeCallbacks(retryRoute);
         handler.removeCallbacks(finishOverview);
         overviewUntil = 0;
         latestFix = null;

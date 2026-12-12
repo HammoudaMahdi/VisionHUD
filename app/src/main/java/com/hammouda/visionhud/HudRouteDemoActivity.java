@@ -4,7 +4,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.graphics.Color;
+import android.graphics.*;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -12,24 +12,21 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import com.here.sdk.core.GeoCoordinates;
-import com.here.sdk.core.GeoOrientationUpdate;
 import com.here.sdk.core.LanguageCode;
 import com.here.sdk.core.engine.SDKNativeEngine;
-import com.here.sdk.mapview.*;
 import com.here.sdk.routing.*;
 import java.util.Arrays;
-import java.util.Locale;
 
 /** Isolated, stationary demonstration. Never writes device GPS or live navigation state. */
 public final class HudRouteDemoActivity extends AppCompatActivity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private boolean threeD, mirrored, resumed, playing, destroyed, sceneReady;
+    private boolean threeD, mirrored, resumed, playing, destroyed;
     private double at, metersPerSecond;
     private int rate = 1;
     private long previousTick;
     private RoutingEngine engine;
-    private MapView map;
-    private LocationIndicator marker;
+    private StaticMapPreview staticMap;
+    private TextView limit;
     private Hud3dDemoView renderer;
     private HudRoutePreview geometry;
     private Route route;
@@ -62,7 +59,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
         root.setKeepScreenOn(true);
         TextView banner = text("VISIONHUD  /  DEMO · NUR IM STAND", 16, 0xff8fe9ff);
         root.addView(banner, new LinearLayout.LayoutParams(-1, -2));
-        status = text("München · Beispielroute Richtung BMW Welt", 13, Color.WHITE);
+        status = text(threeD ? "München · Beispielroute Richtung BMW Welt" : "2D · Standbild · Beispieldaten", 13, Color.WHITE);
         root.addView(status, new LinearLayout.LayoutParams(-1, -2));
 
         if (threeD) {
@@ -75,72 +72,91 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             LinearLayout display = new LinearLayout(this);
             display.setOrientation(LinearLayout.HORIZONTAL);
             display.setScaleX(mirrored ? -1f : 1f);
-            MapViewOptions options = new MapViewOptions();
-            options.renderMode = MapRenderMode.TEXTURE;
-            map = new MapView(this, options);
-            display.addView(map, new LinearLayout.LayoutParams(0, -1, 4));
+            staticMap = new StaticMapPreview(this);
+            display.addView(staticMap, new LinearLayout.LayoutParams(0, -1, 5f));
             LinearLayout side = new LinearLayout(this);
             side.setOrientation(LinearLayout.VERTICAL);
             side.setGravity(Gravity.CENTER);
-            speed = text("—", 72, Color.WHITE);
-            speed.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+            limit = text("50", 19, Color.BLACK);
+            android.graphics.drawable.GradientDrawable sign = new android.graphics.drawable.GradientDrawable();
+            sign.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            sign.setColor(Color.WHITE);
+            sign.setStroke(dp(4), 0xffe33a43);
+            limit.setBackground(sign);
+            side.addView(limit, new LinearLayout.LayoutParams(dp(43), dp(43)));
+            speed = text("48", 64, Color.WHITE);
+            speed.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
             speed.setIncludeFontPadding(false);
             speed.setMaxLines(1);
+            speed.setAutoSizeTextTypeUniformWithConfiguration(28, 64, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
             side.addView(speed, new LinearLayout.LayoutParams(-1, -2));
-            side.addView(text("km/h · simuliert", 14, 0xff8fe9ff));
-            maneuver = text("HERE-Route wird berechnet …", 16, Color.WHITE);
+            side.addView(text("km/h", 14, 0xff8fe9ff));
+            maneuver = text("", 14, Color.WHITE);
             side.addView(maneuver, new LinearLayout.LayoutParams(-1, -2));
-            // Same HUD-row placement as the live assistant: between map and speed.
-            // Presentation only; never opens the microphone or a live assistant session.
+            display.addView(side, new LinearLayout.LayoutParams(0, -1, 2f));
+            // PA is placed after the speed column, not between map and speed.
             assistantPanel = new LinearLayout(this);
             assistantPanel.setOrientation(LinearLayout.VERTICAL);
             assistantPanel.setGravity(Gravity.CENTER);
             assistantPanel.setBackgroundColor(Color.BLACK);
             assistantFace = new AssistantFaceView(this);
-            assistantPanel.addView(assistantFace, new LinearLayout.LayoutParams(dp(110), dp(95)));
-            TextView assistantCaption = text("Wie kann ich helfen?", 12, 0xffc7d2df);
-            assistantPanel.addView(assistantCaption, new LinearLayout.LayoutParams(-1, -2));
+            assistantPanel.addView(assistantFace, new LinearLayout.LayoutParams(dp(100), dp(88)));
+            assistantPanel.addView(text("Wie kann ich helfen?", 12, 0xffc7d2df),
+                    new LinearLayout.LayoutParams(-1, -2));
             assistantPanel.setVisibility(View.GONE);
-            display.addView(assistantPanel, new LinearLayout.LayoutParams(dp(130), -1));
-            display.addView(side, new LinearLayout.LayoutParams(0, -1, 2));
+            display.addView(assistantPanel, new LinearLayout.LayoutParams(dp(120), -1));
             root.addView(display, new LinearLayout.LayoutParams(-1, 0, 1));
-            summary = text("", 15, Color.WHITE);
+            summary = text("", 16, Color.WHITE);
+            summary.setTypeface(Typeface.DEFAULT_BOLD);
             summary.setScaleX(mirrored ? -1f : 1f);
             root.addView(summary, new LinearLayout.LayoutParams(-1, -2));
-            map.onCreate(null);
-            map.getMapScene().loadScene(getIntent().getBooleanExtra("detail", false)
-                    ? MapScheme.NORMAL_NIGHT : MapScheme.LITE_NIGHT, error -> {
-                if (destroyed || isFinishing()) return;
-                if (error != null) { fail("HERE-Karte nicht verfügbar: " + error.name()); return; }
-                sceneReady = true;
-                preparePlayback();
-            });
         }
         LinearLayout controls = new LinearLayout(this);
-        play = button(controls, "Start", () -> {
-            if (geometry == null || (!threeD && !sceneReady)) return;
-            if (playing) pausePlayback(); else startPlayback();
-        });
-        restart = button(controls, "Neustart", () -> {
-            if (geometry == null || (!threeD && !sceneReady)) return;
-            at = 0;
-            startPlayback();
-        });
-        rateButton = button(controls, "1×", () -> {
-            rate = rate == 1 ? 4 : 1;
-            rateButton.setText(rate + "×");
-            if (geometry != null) drawFrame();
-        });
-        if (!threeD) {
+        if (threeD) {
+            play = button(controls, "Start", () -> {
+                if (geometry == null) return;
+                if (playing) pausePlayback(); else startPlayback();
+            });
+            restart = button(controls, "Neustart", () -> {
+                if (geometry == null) return;
+                at = 0;
+                startPlayback();
+            });
+            rateButton = button(controls, "1×", () -> {
+                rate = rate == 1 ? 4 : 1;
+                rateButton.setText(rate + "×");
+                if (geometry != null) drawFrame();
+            });
+            play.setEnabled(false);
+            restart.setEnabled(false);
+        } else {
+            button(controls, "Gerade", () -> setStaticScene(0));
+            button(controls, "Links", () -> setStaticScene(1));
+            button(controls, "Rechts", () -> setStaticScene(2));
+            button(controls, "Kreis", () -> setStaticScene(3));
+            button(controls, "Autobahn", () -> setStaticScene(4));
             assistantButton = button(controls, "PA", this::toggleAssistantPreview);
             assistantButton.setContentDescription("Personal Assistant einblenden");
         }
         button(controls, "Ende", this::finish);
-        play.setEnabled(false);
-        restart.setEnabled(false);
         root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
-        requestRoute();
+        if (threeD) requestRoute(); else setStaticScene(3);
+    }
+
+    private void setStaticScene(int scene) {
+        staticMap.scene = scene;
+        staticMap.invalidate();
+        String[] speeds = {"52", "34", "41", "48", "103"};
+        String[] limits = {"70", "50", "50", "50", "120"};
+        String[] instructions = {"450 m\nGeradeaus", "120 m\nLinks abbiegen",
+                "180 m\nRechts abbiegen", "220 m\n2. Ausfahrt", "800 m\nAusfahrt 12"};
+        String[] summaries = {"2,4 km · 4 min", "900 m · 2 min", "1,3 km · 3 min",
+                "1,6 km · 3 min", "6,8 km · 5 min"};
+        speed.setText(speeds[scene]);
+        limit.setText(limits[scene]);
+        maneuver.setText(instructions[scene]);
+        summary.setText(summaries[scene] + "  ·  DEMO");
     }
 
     private void toggleAssistantPreview() {
@@ -174,6 +190,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private Button button(LinearLayout row, String title, Runnable action) {
         Button b = new Button(this);
         b.setText(title); b.setAllCaps(false);
+        if (!threeD) { b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(2), 0, dp(2), 0); b.setTextSize(12); }
         b.setOnClickListener(v -> action.run());
         row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
         return b;
@@ -212,15 +229,8 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     }
 
     private void preparePlayback() {
-        if (destroyed || geometry == null || (!threeD && !sceneReady) || play == null) return;
+        if (destroyed || geometry == null || play == null) return;
         try {
-            if (!threeD) {
-                MapPolyline line = new MapPolyline(route.getGeometry(),
-                        new MapPolyline.SolidRepresentation(
-                                new MapMeasureDependentRenderSize(RenderSize.Unit.PIXELS, 11),
-                                com.here.sdk.core.Color.valueOf(.21f, .73f, 1f, 1f), LineCap.ROUND));
-                map.getMapScene().addMapPolyline(line);
-            }
             play.setEnabled(true);
             restart.setEnabled(true);
             if (resumed) startPlayback(); else drawFrame();
@@ -246,41 +256,12 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private void drawFrame() {
         if (geometry == null || destroyed) return;
         boolean arrived = at >= geometry.length;
-        // Paused 2D presentation retains its simulated readout for screenshots.
-        String simulated = String.valueOf(!arrived && (playing || (!threeD && at > 0))
-                ? Math.round(metersPerSecond * 3.6) : 0);
+        String simulated = String.valueOf(playing ? Math.round(metersPerSecond * 3.6) : 0);
         status.setText((arrived ? "Ziel erreicht" : playing ? "Simulation läuft" : "Simulation pausiert")
                 + " · " + rate + "× · kein echtes GPS");
         play.setText(playing ? "Pause" : arrived ? "Start" : "Weiter");
-        if (threeD) {
-            renderer.setPreviewReadouts(simulated, null);
-            renderer.setRoutePreview(geometry, at);
-            return;
-        }
-        if (!sceneReady) return;
-        try {
-            GeoCoordinates position = geometry.coordinateAt(at);
-            double bearing = geometry.bearingAt(at);
-            com.here.sdk.core.Location displayPosition = new com.here.sdk.core.Location(position);
-            displayPosition.bearingInDegrees = bearing;
-            // This local marker is solely a visual object on the demo map.
-            if (marker == null) {
-                marker = new LocationIndicator();
-                marker.setLocationIndicatorStyle(LocationIndicator.IndicatorStyle.NAVIGATION);
-                marker.updateLocation(displayPosition);
-                marker.enable(map);
-            } else marker.updateLocation(displayPosition);
-            marker.setActive(true);
-            map.getCamera().lookAt(position, new GeoOrientationUpdate(bearing, 0.0),
-                    new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, 650));
-            speed.setText(simulated);
-            HudRoutePreview.Instruction next = geometry.next(at);
-            maneuver.setText(arrived ? "Ziel erreicht" : next == null ? "Route folgen"
-                    : HudRoutePreview.distanceText(Math.max(0, next.at - at)) + "\n" + next.text);
-            double remaining = Math.max(0, geometry.length - at);
-            long minutes = Math.round(remaining / Math.max(0.01, metersPerSecond) / 60);
-            summary.setText(HudRoutePreview.distanceText(remaining) + "   ·   ca. " + minutes + " min");
-        } catch (RuntimeException e) { fail("HERE-Demodarstellung unterbrochen"); }
+        renderer.setPreviewReadouts(simulated, null);
+        renderer.setRoutePreview(geometry, at);
     }
 
     private void fail(String message) {
@@ -295,23 +276,105 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (map != null) map.onResume();
-        if (geometry != null && play.isEnabled()) drawFrame();
+        if (geometry != null && play != null && play.isEnabled()) drawFrame();
     }
 
     @Override protected void onPause() {
         resumed = false;
         pausePlayback();
-        if (map != null) map.onPause();
         super.onPause();
     }
 
     @Override protected void onDestroy() {
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
-        if (marker != null) marker.disable();
-        if (map != null) map.onDestroy();
         if (engine != null) engine.dispose();
         super.onDestroy();
+    }
+}
+
+/** Synthetic map artwork only: no positioning, map SDK calls or live traffic. */
+final class StaticMapPreview extends View {
+    int scene = 3;
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    StaticMapPreview(android.content.Context context) { super(context); }
+    private void stroke(Canvas c, Path path, int color, float width) {
+        p.setStyle(Paint.Style.STROKE); p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND); p.setColor(color); p.setStrokeWidth(width);
+        c.drawPath(path,p);
+    }
+    private Path path(float... xy) {
+        Path q = new Path(); q.moveTo(xy[0],xy[1]);
+        for(int i=2;i<xy.length;i+=2) q.lineTo(xy[i],xy[i+1]);
+        return q;
+    }
+    private void road(Canvas c, Path q, float width) {
+        stroke(c,q,0xff354252,width+3); stroke(c,q,0xff24313f,width);
+    }
+    private void fill(Canvas c, Path q, int color) {
+        p.setStyle(Paint.Style.FILL); p.setColor(color); c.drawPath(q,p);
+    }
+    private void label(Canvas c,String text,float x,float y,float size,int color) {
+        p.setStyle(Paint.Style.FILL); p.setColor(color); p.setTextSize(size);
+        p.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+        p.setTextAlign(Paint.Align.CENTER); c.drawText(text,x,y,p);
+    }
+    @Override protected void onDraw(Canvas c) {
+        super.onDraw(c);
+        if(getWidth()<=0||getHeight()<=0)return;
+        c.drawColor(0xff0d151e);
+        c.save(); c.scale(getWidth()/480f,getHeight()/260f);
+        // Flat, top-down map blocks and minor roads, independent of any real location.
+        fill(c,path(0,0,124,0,142,54,93,105,0,88,0,0),0xff192a29);
+        fill(c,path(351,157,480,134,480,260,373,260,351,157),0xff182b2a);
+        for(int i=0;i<5;i++){
+            float x=17+i*96;
+            road(c,path(x,-10,x+23,63,x-12,130,x+19,271),7);
+        }
+        road(c,path(-10,36,98,51,172,40,307,58,490,30),7);
+        road(c,path(-10,93,117,112,250,92,370,108,490,92),9);
+        road(c,path(-10,210,110,183,300,207,490,182),8);
+        Path north=path(242,260,242,0);
+        Path cross=path(0,115,480,115);
+        Path route;
+        float ax=242,ay=208;
+        if(scene==3){
+            Path ring=new Path(); ring.addCircle(242,115,43,Path.Direction.CW);
+            road(c,path(242,260,242,158),18); road(c,path(242,72,242,0),18);
+            road(c,path(0,115,199,115),18); road(c,path(285,115,480,115),18);
+            road(c,ring,18);
+            p.setStyle(Paint.Style.FILL); p.setColor(0xff233a35); c.drawCircle(242,115,29,p);
+            route=path(242,244,242,158);
+            route.arcTo(new RectF(199,72,285,158),90,-180);
+            route.lineTo(242,12);
+        } else if(scene==4){
+            road(c,path(224,270,224,0),21); road(c,path(259,270,259,0),21);
+            Path exit=new Path(); exit.moveTo(259,185); exit.cubicTo(265,139,308,105,370,77); exit.lineTo(470,77);
+            road(c,exit,16);
+            route=path(259,244,259,185);route.cubicTo(265,139,308,105,370,77);route.lineTo(468,77);
+            ax=259;
+            label(c,"A8",202,51,15,0xffb6d9fc);
+        } else {
+            road(c,north,19);road(c,cross,19);
+            route=path(242,244,242,115);
+            if(scene==1){route.quadTo(242,115,220,115);route.lineTo(15,115);}
+            else if(scene==2){route.quadTo(242,115,264,115);route.lineTo(465,115);}
+            else route.lineTo(242,12);
+        }
+        // Blue guidance remains distinct from red/orange simulated traffic.
+        stroke(c,route,0xff123951,13);stroke(c,route,0xff42baff,8);
+        Path congestion=scene==4?path(259,168,259,135,259,105):scene==3?path(285,115,345,115,396,115):path(242,181,242,145);
+        stroke(c,congestion,0xfff2a43c,6);
+        Path jam=scene==4?path(224,62,224,19):scene==3?path(242,212,242,174):path(242,145,242,128);
+        stroke(c,jam,0xffff525b,6);
+        // Vehicle marker remains at a fixed point in every example.
+        p.setStyle(Paint.Style.FILL);p.setColor(0xff10263a);c.drawCircle(ax,ay,14,p);
+        fill(c,path(ax,ay-12,ax+9,ay+9,ax,ay+5,ax-9,ay+9,ax,ay-12),Color.WHITE);
+        label(c,"Beispielkarte",65,18,11,0xffa4b7c9);
+        label(c,"Verkehr (Demo)",411,247,11,0xffa4b7c9);
+        stroke(c,path(345,231,361,231),0xffff525b,4);
+        stroke(c,path(373,231,389,231),0xfff2a43c,4);
+        stroke(c,path(401,231,417,231),0xff42baff,4);
+        c.restore();
     }
 }

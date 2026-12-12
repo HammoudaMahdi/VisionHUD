@@ -32,7 +32,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private Route route;
     private TextView status, speed, maneuver, summary;
     private Button play, restart, rateButton, assistantButton;
-    private LinearLayout assistantPanel, demoDisplay;
+    private LinearLayout assistantPanel, demoDisplay, demoNavigationBar;
     private Button mirrorButton;
     private AssistantFaceView assistantFace;
     private boolean assistantVisible;
@@ -72,7 +72,8 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
         TextView banner = text("VISIONHUD  /  DEMO · NUR IM STAND", 16, 0xff8fe9ff);
         root.addView(banner, new LinearLayout.LayoutParams(-1, -2));
         status = text(threeD ? "München · Beispielroute Richtung BMW Welt" : "2D · Standbild · Beispieldaten", 13, Color.WHITE);
-        root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        if (threeD) root.addView(status, new LinearLayout.LayoutParams(-1, -2));
+        else { banner.setTextSize(12); banner.setPadding(0, dp(2), 0, dp(2)); }
 
         if (threeD) {
             renderer = new Hud3dDemoView(this, mirrored, true);
@@ -81,6 +82,18 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             renderer.setPreviewStatus("HERE-Route wird berechnet …");
             root.addView(renderer, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
+            // Reserve a full-width instruction row before allocating the weighted
+            // map/speed/assistant area. No maneuver text can be squeezed out by it.
+            demoNavigationBar = new LinearLayout(this);
+            demoNavigationBar.setOrientation(LinearLayout.HORIZONTAL);
+            demoNavigationBar.setGravity(Gravity.CENTER_VERTICAL);
+            maneuver = navigationText(18, true);
+            summary = navigationText(15, false);
+            demoNavigationBar.addView(maneuver, new LinearLayout.LayoutParams(0, -1, 3f));
+            demoNavigationBar.addView(summary, new LinearLayout.LayoutParams(0, -1, 2f));
+            demoNavigationBar.setScaleX(mirrored ? -1f : 1f);
+            root.addView(demoNavigationBar, new LinearLayout.LayoutParams(-1, dp(34)));
+
             LinearLayout display = new LinearLayout(this);
             demoDisplay = display;
             display.setOrientation(LinearLayout.HORIZONTAL);
@@ -104,8 +117,6 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             speed.setAutoSizeTextTypeUniformWithConfiguration(28, 64, 2, android.util.TypedValue.COMPLEX_UNIT_SP);
             side.addView(speed, new LinearLayout.LayoutParams(-1, -2));
             side.addView(text("km/h", 14, 0xff8fe9ff));
-            maneuver = text("", 14, Color.WHITE);
-            side.addView(maneuver, new LinearLayout.LayoutParams(-1, -2));
             display.addView(side, new LinearLayout.LayoutParams(0, -1, 2f));
             // PA is placed after the speed column, not between map and speed.
             assistantPanel = new LinearLayout(this);
@@ -119,10 +130,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             assistantPanel.setVisibility(View.GONE);
             display.addView(assistantPanel, new LinearLayout.LayoutParams(dp(120), -1));
             root.addView(display, new LinearLayout.LayoutParams(-1, 0, 1));
-            summary = text("", 16, Color.WHITE);
-            summary.setTypeface(Typeface.DEFAULT_BOLD);
-            summary.setScaleX(mirrored ? -1f : 1f);
-            root.addView(summary, new LinearLayout.LayoutParams(-1, -2));
+
         }
         LinearLayout controls = new LinearLayout(this);
         if (threeD) {
@@ -172,7 +180,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
         if (threeD || demoDisplay == null || mirrorButton == null) return;
         float scale = mirrored ? -1f : 1f;
         demoDisplay.setScaleX(scale);
-        if (summary != null) summary.setScaleX(scale);
+        if (demoNavigationBar != null) demoNavigationBar.setScaleX(scale);
         mirrorButton.setText(mirrored ? "Spiegel: an" : "Spiegel: aus");
         mirrorButton.setContentDescription(mirrored
                 ? "Spiegelung ausschalten" : "Spiegelung einschalten");
@@ -199,7 +207,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
                 "1,6 km · 3 min", "6,8 km · 5 min"};
         speed.setText(speeds[scene]);
         limit.setText(limits[scene]);
-        maneuver.setText(instructions[scene]);
+        maneuver.setText(instructions[scene].replace("\n", "  ·  "));
         summary.setText(summaries[scene] + "  ·  DEMO");
     }
 
@@ -229,6 +237,18 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
         view.setGravity(Gravity.CENTER);
         view.setPadding(dp(4), dp(4), dp(4), dp(4));
         return view;
+    }
+
+    private TextView navigationText(int maximumSp, boolean primary) {
+        TextView v = text("", maximumSp, Color.WHITE);
+        v.setSingleLine(true);
+        v.setHorizontallyScrolling(false);
+        v.setIncludeFontPadding(false);
+        v.setPadding(dp(4), 0, dp(4), 0);
+        v.setTypeface(primary ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        v.setAutoSizeTextTypeUniformWithConfiguration(9, maximumSp, 1,
+                android.util.TypedValue.COMPLEX_UNIT_SP);
+        return v;
     }
 
     private Button button(LinearLayout row, String title, Runnable action) {

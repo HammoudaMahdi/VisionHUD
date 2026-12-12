@@ -49,6 +49,7 @@ android {
 dependencies {
     implementation(files("libs/here-sdk-explore.aar"))
     implementation("com.google.mediapipe:tasks-genai:0.10.27")
+    implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation(libs.activity.ktx)
     implementation(libs.appcompat)
     implementation(libs.constraintlayout)

@@ -1332,6 +1332,10 @@ public class MainActivity extends AppCompatActivity {
         content.addView(voiceActions);
         AssistantFaceView face = new AssistantFaceView(this);
         face.setVisibility(View.GONE);
+        face.setOnClickListener(v -> {
+            if (stage == SEARCH_DESTINATION && resumed && destinationAssistantHide != null)
+                assistant.interruptSpeech();
+        });
         content.addView(face, new LinearLayout.LayoutParams(-1, dp(115)));
         TextView voiceStatus = label("", 13, 0xffc7d2df, "sans-serif");
         voiceStatus.setGravity(Gravity.CENTER);
@@ -1597,6 +1601,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void updateModeButton() {
         View button = findViewById(R.id.change_mode);
+        button.setScaleX(stage == HUD && mirrored ? -1f : 1f);
         boolean enabled = canChangeMode() && !isRouteOverview();
         button.setEnabled(enabled);
         button.setVisibility(enabled ? View.VISIBLE : View.GONE);

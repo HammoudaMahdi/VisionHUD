@@ -1342,10 +1342,6 @@ public class MainActivity extends AppCompatActivity {
             renderStage();
         });
         Runnable search = () -> searchDestinations(input.getText().toString().trim(), results);
-        LinearLayout savedActions = new LinearLayout(this);
-        content.addView(savedActions);
-        addAction(savedActions, "Zuhause", false, () -> searchDestinations("Zuhause", results));
-        addAction(savedActions, "Arbeit", false, () -> searchDestinations("Arbeit", results));
         addAction(voiceActions, "Mikrofon · Ziel sprechen", false, () -> {
             if (assistant.isBusy() || destinationAssistantHide != null) return;
             LinearLayout consent = newDialogContent("PERSONAL ASSISTANT", "Spracheingabe",

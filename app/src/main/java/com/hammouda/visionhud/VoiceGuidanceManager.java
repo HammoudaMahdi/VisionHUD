@@ -223,6 +223,11 @@ final class VoiceGuidanceManager {
         return enabled && ready && !closed && speak("Vorschau: " + text);
     }
 
+    // One-shot status speech, not a turn-by-turn instruction.
+    boolean speakPositionStatus(String text) {
+        return enabled && ready && !closed && speak(text);
+    }
+
     private boolean speak(String text) {
         long now=SystemClock.elapsedRealtime();
         if (spoken && now-lastSpeech<5000) return false;

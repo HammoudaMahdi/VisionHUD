@@ -1414,6 +1414,8 @@ public class MainActivity extends AppCompatActivity {
                                 }
                                 searchDestinations(query, results, assistant::continueAfterSearch);
                             }, false, () -> finishDestinationAssistant(true), null);
+                            assistant.setSelectionContext(results.getChildCount() > 0
+                                    && results.getChildAt(0).isClickable());
                         });
                 });
             });
@@ -1541,6 +1543,7 @@ public class MainActivity extends AppCompatActivity {
             }
             return;
         }
+        assistant.setSelectionContext(false);
         results.removeAllViews();
         int request = ++searchGeneration;
         if (query.length() < 3) {
@@ -1583,7 +1586,11 @@ public class MainActivity extends AppCompatActivity {
                 item.setOnClickListener(v -> selectInitialDestination(place.getGeoCoordinates(), place.getTitle()));
 
             }
-            if (feedback != null) feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel." : "Sage eins für den ersten Treffer oder eine andere Nummer. Du kannst auch scroll runter oder scroll rauf sagen.");
+            if (feedback != null) {
+                assistant.setSelectionContext(validPlaces > 0);
+                feedback.accept(validPlaces == 0 ? "Kein nutzbares Ziel gefunden. Nenne bitte ein anderes Ziel."
+                        : "Welche Nummer soll ich auswählen?");
+            }
         });
     }
 
@@ -1989,6 +1996,7 @@ public class MainActivity extends AppCompatActivity {
     // Only explicit, allowlisted commands may change a setting. No model output
     // executes Android intents or changes navigation automatically.
     private String parkedResultsPage() {
+        assistant.setSelectionContext(!parkedResults.isEmpty());
         StringBuilder text = new StringBuilder("Welches Ziel soll ich auswählen? ");
         for (int i = parkedResultPage; i < Math.min(parkedResultPage + 3, parkedResults.size()); i++) {
             Place place = parkedResults.get(i);
@@ -2009,6 +2017,7 @@ public class MainActivity extends AppCompatActivity {
             assistant.continueAfterSearch(navigateToSavedDestination(saved));
             return;
         }
+        assistant.setSelectionContext(false);
         parkedResults.clear();
         parkedResultPage = 0;
         int request = ++parkedSearchGeneration;
@@ -2045,6 +2054,7 @@ public class MainActivity extends AppCompatActivity {
             destinationMarker = null;
             showDestinationMarker(hereMap);
         }
+        assistant.setSelectionContext(false);
         parkedResults.clear();
         parkedSearchGeneration++;
         updateRouteSummary();
@@ -2091,7 +2101,7 @@ public class MainActivity extends AppCompatActivity {
                 parkedResultPage = Math.max(0, parkedResultPage - 3);
                 return parkedResultsPage();
             }
-            int index = VoiceChoice.index(intent);
+            int index = VoiceChoice.index(transcript);
             if (index > 0) {
                 if (index > parkedResults.size()) return "Diese Nummer gibt es nicht.";
                 Place place = parkedResults.get(index - 1);

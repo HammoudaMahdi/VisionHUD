@@ -827,7 +827,7 @@ public class MainActivity extends AppCompatActivity {
         addAction(demo, "3D-HUD im Stand ansehen", false, this::open3dDemo);
         LinearLayout routeDemo = new LinearLayout(this);
         content.addView(routeDemo);
-        addAction(routeDemo, "2D-Navigationsdemo · HERE", false, () -> openRealRouteDemo(false));
+        addAction(routeDemo, "2D-HUD · Standbild-Demo", false, () -> openRealRouteDemo(false));
         LinearLayout routeDemo3d = new LinearLayout(this);
         content.addView(routeDemo3d);
         addAction(routeDemo3d, "3D-Navigationsdemo · HERE", false, () -> openRealRouteDemo(true));
@@ -899,7 +899,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openRealRouteDemo(boolean threeD) {
-        if (!initializeHere()) {
+        if (threeD && !initializeHere()) {
             Toast.makeText(this, "HERE nicht verfügbar", Toast.LENGTH_LONG).show();
             return;
         }

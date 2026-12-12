@@ -32,6 +32,8 @@ public final class Hud3dDemoView extends View {
     private final boolean full;
     private HudRoutePreview previewRoute;
     private boolean embeddedPreview;
+    private boolean approximatePlanning;
+    private int planningAccuracy;
     private boolean routeDemoPlayback;
     void setRouteDemoPlayback(boolean enabled) {
         routeDemoPlayback = enabled;
@@ -41,7 +43,7 @@ public final class Hud3dDemoView extends View {
     private String previewStatus = "Warte auf HERE-Route …", previewSpeed = "—";
     private Integer previewLimit;
     void setPreviewStatus(String status) {
-        previewRoute = null; previewStatus = status; previewSpeed = "—"; previewLimit = null; invalidate();
+        previewRoute = null; approximatePlanning = false; previewStatus = status; previewSpeed = "—"; previewLimit = null; invalidate();
     }
     void setPreviewReadouts(String speed, Integer limit) {
         previewSpeed = speed; previewLimit = limit; invalidate();
@@ -53,7 +55,18 @@ public final class Hud3dDemoView extends View {
     }
     private double previewAt;
     void setRoutePreview(HudRoutePreview route, double at) {
-        previewRoute = route; previewAt = at; previewStatus = null; invalidate();
+        approximatePlanning = false; previewRoute = route; previewAt = at; previewStatus = null; invalidate();
+    }
+    void setApproximateRoutePreview(HudRoutePreview route, int accuracyMeters) {
+        if (approximatePlanning && previewRoute == route && planningAccuracy == accuracyMeters) return;
+        approximatePlanning = true;
+        planningAccuracy = accuracyMeters;
+        previewRoute = route;
+        previewAt = 0;
+        previewStatus = null;
+        previewSpeed = "—";
+        previewLimit = null;
+        invalidate();
     }
     private boolean mirrored;
     private int scene;
@@ -386,6 +399,15 @@ public final class Hud3dDemoView extends View {
         c.save(); c.clipRect(0, 0, W, H);
         if (count >= 2) { drawRoad(c); drawRoute(c); }
         c.restore();
+        if (approximatePlanning) {
+            // Static planning geometry only: no asserted vehicle position, maneuver or speed.
+            if (full) drawV3Speed(c, "—", null);
+            long minutes = Math.round(previewRoute.durationSeconds / 60.0);
+            drawV3Summary(c, HudRoutePreview.distanceText(previewRoute.length), "≈ " + minutes + " min", "—");
+            text(c, "3D · ROUTENVORSCHAU", 480, 28, 17, LIGHT, Paint.Align.CENTER);
+            text(c, "Netzwerk ±" + planningAccuracy + " m · GNSS wird gesucht", 480, 52, 16, LIGHT, Paint.Align.CENTER);
+            return;
+        }
         drawPositionArrow(c);
         HudRoutePreview.Instruction next = previewRoute.next(previewAt);
         if (next != null) {

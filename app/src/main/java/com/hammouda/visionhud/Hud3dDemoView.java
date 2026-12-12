@@ -33,7 +33,7 @@ public final class Hud3dDemoView extends View {
     private HudRoutePreview previewRoute;
     private boolean embeddedPreview;
     private boolean approximatePlanning;
-    private int planningAccuracy;
+    private String planningSource = "";
     private boolean routeDemoPlayback;
     void setRouteDemoPlayback(boolean enabled) {
         routeDemoPlayback = enabled;
@@ -57,10 +57,10 @@ public final class Hud3dDemoView extends View {
     void setRoutePreview(HudRoutePreview route, double at) {
         approximatePlanning = false; previewRoute = route; previewAt = at; previewStatus = null; invalidate();
     }
-    void setApproximateRoutePreview(HudRoutePreview route, int accuracyMeters) {
-        if (approximatePlanning && previewRoute == route && planningAccuracy == accuracyMeters) return;
+    void setPlanningRoutePreview(HudRoutePreview route, String source) {
+        if (approximatePlanning && previewRoute == route && source.equals(planningSource)) return;
         approximatePlanning = true;
-        planningAccuracy = accuracyMeters;
+        planningSource = source;
         previewRoute = route;
         previewAt = 0;
         previewStatus = null;
@@ -405,7 +405,7 @@ public final class Hud3dDemoView extends View {
             long minutes = Math.round(previewRoute.durationSeconds / 60.0);
             drawV3Summary(c, HudRoutePreview.distanceText(previewRoute.length), "≈ " + minutes + " min", "—");
             text(c, "3D · ROUTENVORSCHAU", 480, 28, 17, LIGHT, Paint.Align.CENTER);
-            text(c, "Netzwerk ±" + planningAccuracy + " m · GNSS wird gesucht", 480, 52, 16, LIGHT, Paint.Align.CENTER);
+            text(c, planningSource, 480, 52, 16, LIGHT, Paint.Align.CENTER);
             return;
         }
         drawPositionArrow(c);

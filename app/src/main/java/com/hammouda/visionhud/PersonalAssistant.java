@@ -25,7 +25,8 @@ final class PersonalAssistant {
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private final ArrayList<AiProvider.Turn> knowledgeHistory = new ArrayList<>();
     private SpeechRecognizer recognizer, interruptionRecognizer;
-    private VadMonitor vadMonitor;
+    private VadMonitor vadMonitor, retiringVadMonitor;
+    private long vadReleaseDeadline;
     private boolean captureTerminal, interruptionTerminal;
     private Runnable interruptionRetry, interruptionDeadline;
     private boolean bargeActive;
@@ -262,7 +263,11 @@ final class PersonalAssistant {
     private void stopInterruptionCapture() {
         VadMonitor oldVad = vadMonitor;
         vadMonitor = null;
-        if (oldVad != null) oldVad.stop();
+        if (oldVad != null) {
+            retiringVadMonitor = oldVad;
+            vadReleaseDeadline = android.os.SystemClock.elapsedRealtime() + 2000L;
+            oldVad.stop();
+        }
         if (interruptionRetry != null) main.removeCallbacks(interruptionRetry);
         interruptionRetry = null;
         if (interruptionDeadline != null) main.removeCallbacks(interruptionDeadline);
@@ -323,8 +328,8 @@ final class PersonalAssistant {
     private void startVadMonitor(int session, int token) {
         if (!knowledgeAllowed || !interruptionActive(session, token)
                 || speechFallback == null || vadMonitor != null) return;
-        VadMonitor monitor = new VadMonitor(() -> main.post(() -> {
-            if (vadMonitor == null || !knowledgeAllowed || !interruptionActive(session, token)
+        VadMonitor monitor = new VadMonitor(source -> main.post(() -> {
+            if (vadMonitor != source || !knowledgeAllowed || !interruptionActive(session, token)
                     || speechFallback == null) return;
             android.util.Log.i("VisionHUD", "AEC/VAD: probable near-end speech");
             interruptSpeech();
@@ -341,11 +346,19 @@ final class PersonalAssistant {
      */
     private static final class VadMonitor implements Runnable {
         private static final int RATE = 16000, FRAME = 320;
-        private final Runnable detected;
-        private volatile boolean running = true;
-        VadMonitor(Runnable detected) { this.detected = detected; }
-        void start() { new Thread(this, "VisionHUD-AEC-VAD").start(); }
-        void stop() { running = false; }
+        private final Consumer<VadMonitor> detected;
+        private volatile boolean running = true, finished;
+        private Thread thread;
+        VadMonitor(Consumer<VadMonitor> detected) { this.detected = detected; }
+        void start() {
+            thread = new Thread(this, "VisionHUD-AEC-VAD");
+            thread.start();
+        }
+        void stop() {
+            running = false;
+            if (thread != null) thread.interrupt();
+        }
+        boolean isFinished() { return finished; }
 
         @SuppressWarnings("MissingPermission")
         @Override public void run() {
@@ -368,8 +381,12 @@ final class PersonalAssistant {
                         android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, FRAME * 8));
                 if (recorder.getState() != android.media.AudioRecord.STATE_INITIALIZED) return;
                 aec = android.media.audiofx.AcousticEchoCanceler.create(recorder.getAudioSessionId());
-                if (aec == null || (!aec.getEnabled() && aec.setEnabled(true) != 0)
-                        || !aec.getEnabled()) return;
+                if (aec == null || !aec.hasControl()
+                        || (!aec.getEnabled() && aec.setEnabled(true) != 0)
+                        || !aec.getEnabled()) {
+                    android.util.Log.i("VisionHUD", "AEC/VAD disabled: echo cancellation not controllable");
+                    return;
+                }
                 if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
                     try {
                         ns = android.media.audiofx.NoiseSuppressor.create(recorder.getAudioSessionId());
@@ -381,8 +398,8 @@ final class PersonalAssistant {
                 if (recorder.getRecordingState() != android.media.AudioRecord.RECORDSTATE_RECORDING) return;
                 short[] frame = new short[FRAME];
                 double[] down = new double[FRAME / 4];
-                int filled = 0, frames = 0, window = 0;
-                double floor = -60.0;
+                int filled = 0, frames = 0;
+                VoiceActivityGate gate = new VoiceActivityGate();
                 while (running) {
                     int n = recorder.read(frame, filled, FRAME - filled,
                             android.media.AudioRecord.READ_NON_BLOCKING);
@@ -392,16 +409,9 @@ final class PersonalAssistant {
                     if (filled < FRAME) continue;
                     filled = 0;
                     double db = level(frame, down);
-                    // AEC settling period: estimate remaining playback/noise level.
-                    if (frames++ < 25) {
-                        floor = frames == 1 ? db : 0.90 * floor + 0.10 * db;
-                        continue;
-                    }
-                    boolean voiced = db >= Math.max(-43.0, floor + 9.0)
-                            && periodicity(down) >= 0.55;
-                    window = ((window << 1) | (voiced ? 1 : 0)) & 0x7ff;
-                    if (Integer.bitCount(window) >= 8) { found = true; break; }
-                    if (!voiced) floor = Math.max(-75.0, Math.min(-18.0, 0.97 * floor + 0.03 * db));
+                    // Stop listening if the platform disables the echo effect.
+                    if (frames++ % 10 == 0 && (!aec.hasControl() || !aec.getEnabled())) break;
+                    if (gate.accept(db, periodicity(down))) { found = true; break; }
                 }
             } catch (InterruptedException stopped) {
                 Thread.currentThread().interrupt();
@@ -414,8 +424,9 @@ final class PersonalAssistant {
                 if (ns != null) try { ns.release(); } catch (RuntimeException ignored) {}
                 if (aec != null) try { aec.release(); } catch (RuntimeException ignored) {}
                 if (recorder != null) try { recorder.release(); } catch (RuntimeException ignored) {}
+                finished = true;
             }
-            if (found && running) detected.run();
+            if (found && running) detected.accept(this);
         }
 
         private static double level(short[] pcm, double[] down) {
@@ -469,6 +480,19 @@ final class PersonalAssistant {
 
     private void startCapture(int session) {
         if (!valid(session) || speechFallback != null) return;
+        // Never start STT while the previous AudioRecord still owns the mic.
+        if (retiringVadMonitor != null && !retiringVadMonitor.isFinished()) {
+            if (android.os.SystemClock.elapsedRealtime() >= vadReleaseDeadline) {
+                endWith("Mikrofon konnte nicht freigegeben werden. Bitte erneut versuchen.");
+                return;
+            }
+            final int token = utterance;
+            main.postDelayed(() -> {
+                if (valid(session) && token == utterance) startCapture(session);
+            }, 100L);
+            return;
+        }
+        retiringVadMonitor = null;
         boolean localRecognition = knowledgeAllowed && android.os.Build.VERSION.SDK_INT >= 31
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
         if (!localRecognition && (knowledgeAllowed || !SpeechRecognizer.isRecognitionAvailable(context))) {

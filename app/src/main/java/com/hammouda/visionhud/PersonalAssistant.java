@@ -37,6 +37,7 @@ final class PersonalAssistant {
     private TextView status;
     private Consumer<String> result;
     private static final long INPUT_SILENCE_MS = 2000L;
+    private static final long PLAYBACK_ECHO_TAIL_MS = 650L;
     private Runnable speechFallback, captureTimeout, inferenceDeadline;
     private java.util.concurrent.Future<?> inferenceTask;
     private int inferenceToken;
@@ -191,6 +192,9 @@ final class PersonalAssistant {
 
     private void speakThenListen(int session, String message) {
         if (!valid(session)) return;
+        // Half duplex: Android SpeechRecognizer owns its microphone stream, so
+        // lexical echo rejection cannot reliably distinguish speaker playback.
+        // Never start either recognizer while the assistant's TTS is playing.
         stopCapture();
         stopInterruptionCapture();
         clearPendingPlayback();
@@ -200,42 +204,40 @@ final class PersonalAssistant {
         final int token = ++utterance;
         final String id = "assistant-" + session + "-" + token;
         Runnable next = () -> {
-            if (!valid(session) || utterance != token || bargeActive) return;
-            utterance++;
+            if (!valid(session) || utterance != token) return;
+            final int captureToken = ++utterance;
             clearPendingPlayback();
             if (speechFallback != null) main.removeCallbacks(speechFallback);
             speechFallback = null;
             stopInterruptionCapture();
             if (tts != null) tts.stop();
-            main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 250);
+            main.postDelayed(() -> {
+                if (valid(session) && utterance == captureToken && speechFallback == null)
+                    startCapture(session);
+            }, PLAYBACK_ECHO_TAIL_MS);
         };
+        speechFallback = next;
         if (!speechReady || tts == null) {
-            speechFallback = next; main.postDelayed(next, 800); return;
+            main.postDelayed(next, 800L);
+            return;
         }
         tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
             @Override public void onStart(String value) {
-                if (id.equals(value)) android.util.Log.i("VisionHUD", "Barge-in TTS started");
+                if (id.equals(value)) android.util.Log.i("VisionHUD", "Assistant TTS: microphone paused");
             }
-            // Short post-roll prevents cutting off speech beginning at the end of TTS.
-            @Override public void onDone(String value) { if (id.equals(value)) main.postDelayed(next, 450); }
+            @Override public void onDone(String value) { if (id.equals(value)) main.post(next); }
             @Override public void onError(String value) { if (id.equals(value)) main.post(next); }
         });
-        speechFallback = next;
-        main.postDelayed(next, 30000);
         String spoken = spokenText(message);
-        // Arm local recognition before TTS. Starting it only once playback begins
-        // loses early words and may compete with the previous recognizer teardown.
-        pendingPlayback = () -> {
-            pendingPlayback = null;
-            if (!valid(session) || utterance != token || bargeActive || speechFallback == null) return;
-            android.util.Log.i("VisionHUD", "Barge-in playback, recognizer ready=" + interruptionReady);
+        // Watchdog for missing TTS callbacks; allow enough time for long answers.
+        main.postDelayed(next, Math.max(30000L, 5000L + spoken.length() * 120L));
+        try {
             if (tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
                 main.post(next);
-        };
-        main.postDelayed(pendingPlayback, 1200);
-        main.postDelayed(() -> {
-            if (interruptionActive(session, token)) startInterruptionCapture(session, token, spoken);
-        }, 180);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("VisionHUD", "Assistant TTS failed", failure);
+            main.post(next);
+        }
     }
 
     private void clearPendingPlayback() {
@@ -446,13 +448,17 @@ final class PersonalAssistant {
         stopInterruptionCapture();
         if (tts != null) tts.stop();
         final int session = generation;
-        face.setState("listening");
-        status.setText("Ich höre zu …");
-        main.postDelayed(() -> { if (valid(session)) startCapture(session); }, 150);
+        final int token = utterance;
+        face.setState("idle");
+        status.setText("Mikrofon wird vorbereitet …");
+        main.postDelayed(() -> {
+            if (valid(session) && utterance == token && speechFallback == null)
+                startCapture(session);
+        }, PLAYBACK_ECHO_TAIL_MS);
     }
 
     private void startCapture(int session) {
-        if (!valid(session)) return;
+        if (!valid(session) || speechFallback != null) return;
         boolean localRecognition = knowledgeAllowed && android.os.Build.VERSION.SDK_INT >= 31
                 && SpeechRecognizer.isOnDeviceRecognitionAvailable(context);
         if (!localRecognition && (knowledgeAllowed || !SpeechRecognizer.isRecognitionAvailable(context))) {

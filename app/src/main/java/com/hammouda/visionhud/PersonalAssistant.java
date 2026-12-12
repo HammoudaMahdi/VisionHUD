@@ -192,9 +192,8 @@ final class PersonalAssistant {
 
     private void speakThenListen(int session, String message) {
         if (!valid(session)) return;
-        // Half duplex: Android SpeechRecognizer owns its microphone stream, so
-        // lexical echo rejection cannot reliably distinguish speaker playback.
-        // Never start either recognizer while the assistant's TTS is playing.
+        // Normal dialogue capture stays paused during playback. In the parked
+        // HUD, a separate recognizer accepts only an explicit final stop phrase.
         stopCapture();
         stopInterruptionCapture();
         clearPendingPlayback();
@@ -232,8 +231,14 @@ final class PersonalAssistant {
         // Watchdog for missing TTS callbacks; allow enough time for long answers.
         main.postDelayed(next, Math.max(30000L, 5000L + spoken.length() * 120L));
         try {
-            if (tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR)
+            if (tts.speak(spoken, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
                 main.post(next);
+            } else if (knowledgeAllowed) {
+                main.postDelayed(() -> {
+                    if (interruptionActive(session, token))
+                        startInterruptionCapture(session, token, spoken);
+                }, 250L);
+            }
         } catch (RuntimeException failure) {
             android.util.Log.w("VisionHUD", "Assistant TTS failed", failure);
             main.post(next);
@@ -321,15 +326,21 @@ final class PersonalAssistant {
         main.postDelayed(interruptionRetry, 250);
     }
 
+    static boolean isExplicitVoiceStop(String heard, String spoken) {
+        String words = speechWords(heard);
+        if (!words.matches("(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe|b m we|be em we) (?:stopp?|warte(?: kurz)?|hör auf|abbruch)"))
+            return false;
+        // Never act on a stop phrase which is itself part of the TTS output.
+        // Conservatively disable voice stop for answers containing a wake prefix.
+        return !speechWords(spoken).matches(".*(?:^| )(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe|b m we|be em we)(?: |$).*");
+    }
+
     @SuppressWarnings("MissingPermission")
     private void startInterruptionCapture(int session, int token, String spoken) {
-        if (!interruptionActive(session, token) || interruptionRecognizer != null) return;
+        if (!knowledgeAllowed || !interruptionActive(session, token)
+                || interruptionRecognizer != null || speechFallback == null) return;
         if (android.os.Build.VERSION.SDK_INT < 31
-                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-            android.util.Log.w("VisionHUD", "Barge-in unavailable: no on-device STT");
-            beginPendingPlayback();
-            return;
-        }
+                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return;
         try {
             SpeechRecognizer active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
             interruptionRecognizer = active;
@@ -337,72 +348,20 @@ final class PersonalAssistant {
                 private boolean current() {
                     return interruptionRecognizer == active && interruptionActive(session, token);
                 }
-                private boolean stopOnly(String value) {
-                    return speechWords(value).matches("stopp?|moment|warte|warte kurz|hör auf|halte kurz an|unterbrich dich");
-                }
-                private void pauseOutput() {
-                    if (bargeActive) return;
-                    bargeActive = true;
-                    clearPendingPlayback();
-                    android.util.Log.i("VisionHUD", "Barge-in accepted; keeping recognizer");
-                    if (speechFallback != null) main.removeCallbacks(speechFallback);
-                    speechFallback = null;
-                    if (tts != null) tts.stop();
-                    face.setState("listening");
-                    status.setText("Ich höre zu …");
-                    // No new recognizer here: its final transcript includes the beginning.
-                    interruptionDeadline = () -> {
-                        if (current() && bargeActive) {
-                            stopInterruptionCapture();
-                            startCapture(session);
-                        }
-                    };
-                    main.postDelayed(interruptionDeadline, 12000);
-                }
-                private void finish(String heard) {
-                    if (!current()) return;
-                    stopInterruptionCapture();
-                    utterance++;
-                    if (stopOnly(heard)) startCapture(session);
-                    else if (!heard.isEmpty() && heard.length() <= 1000)
-                        handleTranscript(session, heard);
-                    else startCapture(session);
-                }
-                @Override public void onReadyForSpeech(Bundle p) {
-                    if (!current()) return;
-                    interruptionReady = true;
-                    android.util.Log.i("VisionHUD", "Barge-in STT ready");
-                    beginPendingPlayback();
-                }
-                @Override public void onBeginningOfSpeech() {
-                    if (current()) android.util.Log.i("VisionHUD", "Barge-in speech detected");
-                }
+                @Override public void onReadyForSpeech(Bundle p) {}
+                @Override public void onBeginningOfSpeech() {}
                 @Override public void onRmsChanged(float v) {}
                 @Override public void onBufferReceived(byte[] b) {}
-                @Override public void onEndOfSpeech() {
-                    if (current()) android.util.Log.i("VisionHUD", "Barge-in speech ended");
-                }
+                @Override public void onEndOfSpeech() {}
                 @Override public void onPartialResults(Bundle b) {
-                    if (!current()) return;
-                    String heard = first(b);
-                    boolean accepted = isInterruption(heard, spoken);
-                    android.util.Log.d("VisionHUD", "Barge-in partial length=" + heard.length() + " accepted=" + accepted);
-                    if (accepted || bargeActive) {
-                        pauseOutput();
-                        status.setText(heard);
-                    }
+                    // Partial transcripts can be echoes; never interrupt on them.
                 }
                 @Override public void onResults(Bundle b) {
                     if (!current()) return;
                     interruptionTerminal = true;
-                    String heard = first(b);
-                    android.util.Log.i("VisionHUD", "Barge-in final length=" + heard.length());
-                    if (isInterruption(heard, spoken)) {
-                        pauseOutput();
-                        finish(heard);
-                    } else if (bargeActive) {
-                        // Never execute an action from an incomplete or echo-only transcript.
-                        finish("");
+                    if (isExplicitVoiceStop(first(b), spoken)) {
+                        android.util.Log.i("VisionHUD", "Explicit voice stop accepted");
+                        interruptSpeech();
                     } else {
                         stopInterruptionCapture();
                         retryInterruption(session, token, spoken);
@@ -411,31 +370,22 @@ final class PersonalAssistant {
                 @Override public void onError(int error) {
                     if (!current()) return;
                     interruptionTerminal = true;
-                    android.util.Log.w("VisionHUD", "Barge-in STT error=" + error);
-                    boolean interrupted = bargeActive;
                     stopInterruptionCapture();
-                    if (interrupted) {
-                        utterance++;
-                        startCapture(session);
-                    } else if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                             || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)
                         retryInterruption(session, token, spoken);
-                    else android.util.Log.w("VisionHUD", "Voice interruption unavailable, error=" + error);
                 }
                 @Override public void onEvent(int type, Bundle b) {}
             });
             Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
             active.startListening(intent);
         } catch (RuntimeException error) {
             stopInterruptionCapture();
-            android.util.Log.w("VisionHUD", "Voice interruption unavailable", error);
-            beginPendingPlayback();
+            android.util.Log.w("VisionHUD", "Explicit voice stop unavailable", error);
         }
     }
 

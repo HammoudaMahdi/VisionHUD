@@ -122,7 +122,8 @@ public class MainActivity extends AppCompatActivity {
     private Location warmFix, networkFix;
     private boolean foregroundStarted, warmGpsRegistered, warmNetworkRegistered;
     private long networkDeadline = -1L;
-    private boolean networkWindowFinished;
+    private boolean networkWindowFinished, hudNetworkRetried;
+    private boolean manualHomeOrigin, manualPreviewRoute;
     private com.google.android.gms.tasks.CancellationTokenSource fusedCancellation;
     // EGNOS is an SBAS service. The device GNSS firmware applies corrections
     // when supported; Android's public API cannot enable EGNOS or prove that
@@ -238,7 +239,10 @@ public class MainActivity extends AppCompatActivity {
     private void rememberNetworkFix(Location fix) {
         if (!foregroundStarted || networkWindowFinished || !hasLocationAccess()
                 || (networkDeadline >= 0L && SystemClock.elapsedRealtime() > networkDeadline)
-                || !freshWarmFix(fix, NETWORK_FIX_TIMEOUT_MS)) return;
+                || !freshWarmFix(fix, NETWORK_FIX_TIMEOUT_MS)) {
+            if (fix == null) android.util.Log.i("VisionHUD", "Positioning: provider returned no fix");
+            return;
+        }
         if (networkFix != null && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
                 && fix.getAccuracy() > networkFix.getAccuracy()) return;
         networkFix = new Location(fix);
@@ -249,12 +253,12 @@ public class MainActivity extends AppCompatActivity {
         long ageMs = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1000000L;
         handler.postDelayed(expireNetworkFix, Math.max(0L, NETWORK_FIX_TIMEOUT_MS - ageMs));
         if (resumed && listening && stage == HUD && !usableGpsFix(latestFix)) {
+            if (manualPreviewRoute && networkFix.getAccuracy() <= 500f) discardApproximateRoute();
             if (latestFix != null) showUnavailable(POSITION_PENDING);
-            else {
-                speedStatus.setText(NETWORK_POSITION);
-                renderNetworkPosition();
-                requestRouteIfReady();
-            }
+            speedStatus.setText(NETWORK_POSITION);
+            requestRouteIfReady();
+            renderNetworkPosition();
+            updateHudChrome();
         }
     }
 
@@ -302,8 +306,13 @@ public class MainActivity extends AppCompatActivity {
                             .setGranularity(com.google.android.gms.location.Granularity.GRANULARITY_PERMISSION_LEVEL)
                             .setMaxUpdateAgeMillis(30000L)
                             .setDurationMillis(NETWORK_START_WINDOW_MS).build();
-            com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(this)
-                    .getCurrentLocation(request, token.getToken())
+            com.google.android.gms.location.FusedLocationProviderClient fused =
+                    com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(this);
+            fused.getLastLocation().addOnSuccessListener(this, fix -> {
+                if (fusedCancellation == token && !networkWindowFinished)
+                    rememberNetworkFix(fix);
+            });
+            fused.getCurrentLocation(request, token.getToken())
                     .addOnSuccessListener(this, fix -> {
                         if (fusedCancellation == token && !networkWindowFinished)
                             rememberNetworkFix(fix);
@@ -327,9 +336,13 @@ public class MainActivity extends AppCompatActivity {
             catch (RuntimeException ignored) {}
         }
         warmNetworkRegistered = false;
-        if (foregroundStarted && resumed && listening && stage == HUD
-                && !usableGpsFix(latestFix) && !freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS))
-            showUnavailable("Keine Netzwerkposition · GNSS sucht weiter");
+        android.util.Log.i("VisionHUD", "Positioning: network window finished, fix="
+                + freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS));
+        if (foregroundStarted && resumed && listening && stage == HUD && !usableGpsFix(latestFix)) {
+            requestRouteIfReady();
+            if (!freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) showUnavailable(positioningMessage());
+            updateHudChrome();
+        }
     }
 
     @SuppressWarnings("MissingPermission")
@@ -348,6 +361,18 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private String positioningMessage() {
+        if (!hasLocationAccess()) return "Standortfreigabe fehlt";
+        if (networkWindowFinished)
+            return "Keine Netzwerkposition · GNSS sucht weiter";
+        return "Netzwerk und GNSS werden gesucht …";
+    }
+
+    private boolean hasPlanningOrigin() {
+        return freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
+                || (manualHomeOrigin && hasSavedDestination("home"));
+    }
+
     private void stopWarmLocation() {
         stopSbasMonitoring();
         handler.removeCallbacks(networkTimeout);
@@ -363,6 +388,7 @@ public class MainActivity extends AppCompatActivity {
         warmNetworkRegistered = false;
         networkDeadline = -1L;
         networkWindowFinished = false;
+        hudNetworkRetried = false;
         warmFix = null;
         networkFix = null;
         renderedNetworkFix = -1L;
@@ -558,7 +584,13 @@ public class MainActivity extends AppCompatActivity {
             standaloneSpeedLimit = state.getBoolean("standaloneSpeedLimit", false);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
-            // Start a new bounded acquisition window after activity recreation.
+            manualHomeOrigin = state.getBoolean("manualHomeOrigin", false);
+            Location restoredNetwork = state.getParcelable("networkFix");
+            if (hasLocationAccess() && freshWarmFix(restoredNetwork, NETWORK_FIX_TIMEOUT_MS)) {
+                networkFix = new Location(restoredNetwork);
+                long ageMs = (SystemClock.elapsedRealtimeNanos() - networkFix.getElapsedRealtimeNanos()) / 1000000L;
+                handler.postDelayed(expireNetworkFix, Math.max(0L, NETWORK_FIX_TIMEOUT_MS - ageMs));
+            }
             wakeOptIn = state.getBoolean("wakeOptIn", false);
             wakePermissionAsked = state.getBoolean("wakePermissionAsked", false);
             wakePermissionPending = state.getBoolean("wakePermissionPending", false);
@@ -582,6 +614,8 @@ public class MainActivity extends AppCompatActivity {
         visualLastSample = -1;
         lastChromeStopped = null;
         cameraDistanceMeters = 650.0;
+        manualHomeOrigin = false;
+        hudNetworkRetried = false;
         wakeOptIn = prefs.getBoolean("wake_enabled", false);
         wakePermissionAsked = false;
         wakePermissionPending = false;
@@ -1150,8 +1184,12 @@ public class MainActivity extends AppCompatActivity {
             if (embedded3d != null) embedded3d.setVisibility(View.GONE);
             return;
         }
-        // Keep the selected surface mounted even while GPS or routing is unavailable.
-        // Never substitute a different display mode on a GPS fluctuation.
+        // A 2D planning preview is distinct from the live/parked 3D HUD.
+        // Do not conceal a network/manual planning route behind a GPS wait screen.
+        if (!usableGpsFix(latestFix) && hasPlanningOrigin() && mapSceneReady) {
+            if (embedded3d != null) embedded3d.setVisibility(View.GONE);
+            return;
+        }
         if (embedded3d == null) {
             embedded3d = new Hud3dDemoView(this, false, mode == MAP_SPEED);
             embedded3d.setEmbeddedPreview(true);
@@ -1166,7 +1204,7 @@ public class MainActivity extends AppCompatActivity {
                 && latestFix.getAccuracy() <= 15;
         if (!parked) {
             embedded3d.setPreviewStatus(latestFix != null && latestFix.hasSpeed()
-                    && latestFix.getSpeed() > 0f ? "3D-Vorschau nur im Stand" : "Warte auf zuverlässiges GPS im Stand");
+                    && latestFix.getSpeed() > 0f ? "3D-Vorschau nur im Stand" : positioningMessage());
             return;
         }
         if (route == null || routePending || offRoute || voiceGuidance == null) {
@@ -1249,6 +1287,14 @@ public class MainActivity extends AppCompatActivity {
         LinearLayout.LayoutParams inputParams = new LinearLayout.LayoutParams(-1, -2);
         inputParams.topMargin = dp(14);
         content.addView(input, inputParams);
+        if (hasSavedDestination("home")) {
+            android.widget.CheckBox homeOrigin = new android.widget.CheckBox(this);
+            homeOrigin.setText("Falls Ortung fehlt: Zuhause als Start der Routenvorschau verwenden");
+            homeOrigin.setTextColor(Color.WHITE);
+            homeOrigin.setChecked(manualHomeOrigin);
+            homeOrigin.setOnCheckedChangeListener((button, checked) -> manualHomeOrigin = checked);
+            content.addView(homeOrigin);
+        }
         LinearLayout voiceActions = new LinearLayout(this);
         voiceActions.setOrientation(LinearLayout.HORIZONTAL);
         content.addView(voiceActions);
@@ -2162,8 +2208,10 @@ public class MainActivity extends AppCompatActivity {
                 else if (!renderNetworkPosition()) {
                     message.setGravity(Gravity.CENTER);
                     message.setVisibility(View.VISIBLE);
-                    message.setText(POSITION_PENDING);
+                    message.setText(positioningMessage());
                 }
+                requestRouteIfReady();
+                updateHudChrome();
             });
         }
         if (mapSceneReady && (!routeAttempted || routePending || route != null)) {
@@ -2179,6 +2227,7 @@ public class MainActivity extends AppCompatActivity {
         if (!approximateRoute) return;
         routeGeneration++;
         approximateRoute = false;
+        manualPreviewRoute = false;
         routePending = false;
         route = null;
         routeAttempted = false;
@@ -2196,6 +2245,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void resetNavigationTracking() {
         approximateRoute = false;
+        manualPreviewRoute = false;
         if (embedded3d != null) embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
         embedded3dSource = null;
         embedded3dGeometry = null;
@@ -2251,19 +2301,27 @@ public class MainActivity extends AppCompatActivity {
         boolean gps = usableGpsFix(latestFix);
         if (gps) discardApproximateRoute();
         Location originFix = gps ? latestFix : networkFix;
-        if (!gps && (!freshWarmFix(originFix, NETWORK_FIX_TIMEOUT_MS)
-                || originFix.getAccuracy() > 500f)) return;
+        boolean manual = !gps && (!freshWarmFix(originFix, NETWORK_FIX_TIMEOUT_MS)
+                || originFix.getAccuracy() > 500f);
+        if (manual && (!manualHomeOrigin || !hasSavedDestination("home")
+                || (!networkWindowFinished && hasLocationAccess()))) {
+            android.util.Log.i("VisionHUD", "Route waiting for usable planning origin");
+            return;
+        }
         if (gps) checkRouteDeviation(latestFix);
         if (route != null && gps) showRouteStatus();
         if (routePending || (route != null && !offRoute)
                 || SystemClock.elapsedRealtime() < nextRouteRequestAt) return;
         final boolean replacing = route != null;
         TextView message = findViewById(R.id.map_message);
-        GeoCoordinates origin = new GeoCoordinates(originFix.getLatitude(), originFix.getLongitude());
+        GeoCoordinates origin = manual ? savedCoordinates("home")
+                : new GeoCoordinates(originFix.getLatitude(), originFix.getLongitude());
         approximateRoute = !gps;
+        manualPreviewRoute = manual;
         routeAttempted = true;
         routePending = true;
-        android.util.Log.i("VisionHUD", "Navigation route request started");
+        android.util.Log.i("VisionHUD", "Navigation route request started: "
+                + (gps ? "GNSS" : manual ? "manual preview" : "network preview"));
         nextRouteRequestAt = SystemClock.elapsedRealtime() + ROUTE_RETRY_MS;
         if (replacing) {
             if (voiceGuidance != null) voiceGuidance.suspend();
@@ -2417,7 +2475,9 @@ public class MainActivity extends AppCompatActivity {
     private void clearPositionMessage() {
         TextView message = findViewById(R.id.map_message);
         String value = message.getText().toString();
-        if (value.equals(POSITION_PENDING) || value.startsWith(NETWORK_POSITION)) {
+        if (value.equals(POSITION_PENDING) || value.startsWith(NETWORK_POSITION)
+                || value.startsWith("Netzwerk und GNSS") || value.startsWith("Keine Netzwerkposition")
+                || value.startsWith("Routenvorschau ab Zuhause")) {
             message.setVisibility(View.GONE);
             message.setGravity(Gravity.CENTER);
         }
@@ -2425,7 +2485,21 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean renderNetworkPosition() {
         if (stage != HUD || mode == SPEED || !resumed || !mapSceneReady || hereMap == null
-                || usableGpsFix(latestFix) || !freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) return false;
+                || usableGpsFix(latestFix)) return false;
+        if (!freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
+                || (manualPreviewRoute && networkFix.getAccuracy() > 500f)) {
+            if (!manualHomeOrigin || !hasSavedDestination("home")) return false;
+            TextView message = findViewById(R.id.map_message);
+            message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            message.setText("Routenvorschau ab Zuhause · kein aktueller Standort");
+            message.setVisibility(View.VISIBLE);
+            if (renderedNetworkFix != Long.MIN_VALUE) {
+                hereMap.getCamera().lookAt(savedCoordinates("home"), new GeoOrientationUpdate(null, 0.0),
+                        new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, cameraDistanceMeters));
+                renderedNetworkFix = Long.MIN_VALUE;
+            }
+            return true;
+        }
         try {
             long timestamp = networkFix.getElapsedRealtimeNanos();
             if (renderedNetworkFix != timestamp) {
@@ -2659,7 +2733,8 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         lastChromeStopped = inHud ? stopped : null;
-        boolean summaryVisible = inHud && !selected3d() && mode != SPEED && route != null && stopped && cleanMap();
+        boolean summaryVisible = inHud && (!selected3d() || approximateRoute)
+                && mode != SPEED && route != null && stopped && cleanMap();
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);
         routeSummary.setScaleX(inHud && mirrored ? -1f : 1f);
@@ -2824,11 +2899,19 @@ public class MainActivity extends AppCompatActivity {
         if (stage != HUD || !foregroundStarted) return;
         if (!hasLocationAccess()) {
             showUnavailable("Standortfreigabe fehlt");
+            requestRouteIfReady();
             return;
         }
         if (locationManager == null) {
             showUnavailable("Standort nicht verfügbar");
             return;
+        }
+        if (!hudNetworkRetried && networkWindowFinished
+                && !usableGpsFix(warmFix) && !freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
+            // Startup may have ended while the user was still entering a destination.
+            hudNetworkRetried = true;
+            networkWindowFinished = false;
+            networkDeadline = -1L;
         }
         warmLocation();
         if (listening && usableGpsFix(latestFix)) return;
@@ -2847,6 +2930,9 @@ public class MainActivity extends AppCompatActivity {
         } else if (freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
             speedStatus.setText(NETWORK_POSITION);
             renderNetworkPosition();
+            requestRouteIfReady();
+        } else {
+            showUnavailable(positioningMessage());
             requestRouteIfReady();
         }
     }
@@ -2871,7 +2957,7 @@ public class MainActivity extends AppCompatActivity {
                 && !renderNetworkPosition()) {
             TextView status = findViewById(R.id.map_message);
             status.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            status.setText(POSITION_PENDING);
+            status.setText(message.equals(POSITION_PENDING) ? positioningMessage() : message);
             status.setVisibility(View.VISIBLE);
         }
         updateHudChrome();
@@ -3163,7 +3249,9 @@ public class MainActivity extends AppCompatActivity {
         out.putBoolean("standaloneSpeedLimit", standaloneSpeedLimit);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
-
+        out.putBoolean("manualHomeOrigin", manualHomeOrigin);
+        if (hasLocationAccess() && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS))
+            out.putParcelable("networkFix", new Location(networkFix));
         out.putBoolean("wakeOptIn", wakeOptIn);
         out.putBoolean("wakePermissionAsked", wakePermissionAsked);
         out.putBoolean("wakePermissionPending", wakePermissionPending);

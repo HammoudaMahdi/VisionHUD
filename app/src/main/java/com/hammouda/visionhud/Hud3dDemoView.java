@@ -59,10 +59,12 @@ public final class Hud3dDemoView extends View {
     }
     void setPlanningRoutePreview(HudRoutePreview route, String source) {
         if (approximatePlanning && previewRoute == route && source.equals(planningSource)) return;
+        // A status-only change must not jump the displayed route back to its start.
+        boolean sameRoute = previewRoute == route;
         approximatePlanning = true;
         planningSource = source;
         previewRoute = route;
-        previewAt = 0;
+        if (!sameRoute) previewAt = 0;
         previewStatus = null;
         previewSpeed = "—";
         previewLimit = null;
@@ -314,6 +316,17 @@ public final class Hud3dDemoView extends View {
         fill(Color.WHITE); c.drawPath(path, p);
     }
 
+    private void drawPlanningArrow(Canvas c) {
+        path.reset();
+        path.moveTo(420, 257); path.lineTo(389, 306);
+        path.lineTo(420, 294); path.lineTo(451, 306); path.close();
+        stroke(0xff06253e, 22f, null); c.drawPath(path, p);
+        stroke(0xff24b9ff, 5f, null); c.drawPath(path, p);
+        fill(0xff10263b); c.drawPath(path, p);
+        stroke(Color.WHITE, 3f, null); c.drawPath(path, p);
+        text(c, "Vorschau", 420, 329, 15, LIGHT, Paint.Align.CENTER);
+    }
+
     // One V3 instrument renderer for both synthetic and HERE data.
     // The preview supplies values only; typography, positions and paint stay identical.
     private void drawV3Maneuver(Canvas c, int shown, String distance, String instruction,
@@ -400,12 +413,13 @@ public final class Hud3dDemoView extends View {
         if (count >= 2) { drawRoad(c); drawRoute(c); }
         c.restore();
         if (approximatePlanning) {
-            // Static planning geometry only: no asserted vehicle position, maneuver or speed.
+            // White outlined preview marker: route reference, not a measured
+            // vehicle heading or a confirmed live position.
+            drawPlanningArrow(c);
             if (full) drawV3Speed(c, "—", null);
             long minutes = Math.round(previewRoute.durationSeconds / 60.0);
             drawV3Summary(c, HudRoutePreview.distanceText(previewRoute.length), "≈ " + minutes + " min", "—");
-            text(c, "3D · ROUTENVORSCHAU", 480, 28, 17, LIGHT, Paint.Align.CENTER);
-            text(c, planningSource, 480, 52, 16, LIGHT, Paint.Align.CENTER);
+            text(c, "3D · ROUTENVORSCHAU", 480, 35, 17, LIGHT, Paint.Align.CENTER);
             return;
         }
         drawPositionArrow(c);

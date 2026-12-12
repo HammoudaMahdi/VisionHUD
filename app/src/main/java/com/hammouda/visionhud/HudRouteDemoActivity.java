@@ -34,7 +34,10 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private HudRoutePreview geometry;
     private Route route;
     private TextView status, speed, maneuver, summary;
-    private Button play, restart, rateButton;
+    private Button play, restart, rateButton, assistantButton;
+    private LinearLayout assistantPanel;
+    private AssistantFaceView assistantFace;
+    private boolean assistantVisible;
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!resumed || !playing || destroyed || geometry == null) return;
@@ -79,11 +82,26 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             LinearLayout side = new LinearLayout(this);
             side.setOrientation(LinearLayout.VERTICAL);
             side.setGravity(Gravity.CENTER);
-            speed = text("—", 48, Color.WHITE);
+            speed = text("—", 72, Color.WHITE);
+            speed.setTypeface(android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.NORMAL));
+            speed.setIncludeFontPadding(false);
+            speed.setMaxLines(1);
             side.addView(speed, new LinearLayout.LayoutParams(-1, -2));
             side.addView(text("km/h · simuliert", 14, 0xff8fe9ff));
             maneuver = text("HERE-Route wird berechnet …", 16, Color.WHITE);
             side.addView(maneuver, new LinearLayout.LayoutParams(-1, -2));
+            // Same HUD-row placement as the live assistant: between map and speed.
+            // Presentation only; never opens the microphone or a live assistant session.
+            assistantPanel = new LinearLayout(this);
+            assistantPanel.setOrientation(LinearLayout.VERTICAL);
+            assistantPanel.setGravity(Gravity.CENTER);
+            assistantPanel.setBackgroundColor(Color.BLACK);
+            assistantFace = new AssistantFaceView(this);
+            assistantPanel.addView(assistantFace, new LinearLayout.LayoutParams(dp(110), dp(95)));
+            TextView assistantCaption = text("Wie kann ich helfen?", 12, 0xffc7d2df);
+            assistantPanel.addView(assistantCaption, new LinearLayout.LayoutParams(-1, -2));
+            assistantPanel.setVisibility(View.GONE);
+            display.addView(assistantPanel, new LinearLayout.LayoutParams(dp(130), -1));
             display.addView(side, new LinearLayout.LayoutParams(0, -1, 2));
             root.addView(display, new LinearLayout.LayoutParams(-1, 0, 1));
             summary = text("", 15, Color.WHITE);
@@ -113,12 +131,32 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             rateButton.setText(rate + "×");
             if (geometry != null) drawFrame();
         });
+        if (!threeD) {
+            assistantButton = button(controls, "PA", this::toggleAssistantPreview);
+            assistantButton.setContentDescription("Personal Assistant einblenden");
+        }
         button(controls, "Ende", this::finish);
         play.setEnabled(false);
         restart.setEnabled(false);
         root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
         requestRoute();
+    }
+
+    private void toggleAssistantPreview() {
+        if (threeD || assistantPanel == null || destroyed) return;
+        assistantVisible = !assistantVisible;
+        assistantFace.resetExitAnimation();
+        assistantFace.clearAcknowledgement();
+        assistantPanel.setVisibility(assistantVisible ? View.VISIBLE : View.GONE);
+        assistantButton.setText(assistantVisible ? "PA aus" : "PA");
+        assistantButton.setContentDescription(assistantVisible
+                ? "Personal Assistant ausblenden" : "Personal Assistant einblenden");
+        if (assistantVisible) {
+            assistantFace.setState("listening");
+            assistantFace.setAlpha(0f);
+            assistantFace.animate().alpha(1f).setDuration(180L).start();
+        }
     }
 
     private int dp(int value) {
@@ -208,7 +246,9 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private void drawFrame() {
         if (geometry == null || destroyed) return;
         boolean arrived = at >= geometry.length;
-        String simulated = String.valueOf(playing ? Math.round(metersPerSecond * 3.6) : 0);
+        // Paused 2D presentation retains its simulated readout for screenshots.
+        String simulated = String.valueOf(!arrived && (playing || (!threeD && at > 0))
+                ? Math.round(metersPerSecond * 3.6) : 0);
         status.setText((arrived ? "Ziel erreicht" : playing ? "Simulation läuft" : "Simulation pausiert")
                 + " · " + rate + "× · kein echtes GPS");
         play.setText(playing ? "Pause" : arrived ? "Start" : "Weiter");
@@ -238,7 +278,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             maneuver.setText(arrived ? "Ziel erreicht" : next == null ? "Route folgen"
                     : HudRoutePreview.distanceText(Math.max(0, next.at - at)) + "\n" + next.text);
             double remaining = Math.max(0, geometry.length - at);
-            long minutes = Math.round(remaining / metersPerSecond / 60);
+            long minutes = Math.round(remaining / Math.max(0.01, metersPerSecond) / 60);
             summary.setText(HudRoutePreview.distanceText(remaining) + "   ·   ca. " + minutes + " min");
         } catch (RuntimeException e) { fail("HERE-Demodarstellung unterbrochen"); }
     }

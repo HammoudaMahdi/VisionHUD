@@ -81,6 +81,10 @@ public class MainActivity extends AppCompatActivity {
     private Route embedded3dSource;
     private HudRoutePreview embedded3dGeometry;
     private static final long FIX_TIMEOUT_MS = 5000;
+    private static final long NETWORK_START_WINDOW_MS = 3000L;
+    private static final long NETWORK_FIX_TIMEOUT_MS = 30000L;
+    private static final String POSITION_PENDING = "Standort wird ermittelt …";
+    private static final String NETWORK_POSITION = "Ungefährer Standort · Netzwerk";
 
     private SharedPreferences prefs;
     private static final String VOICE_GUIDANCE = "voice_guidance";
@@ -114,8 +118,16 @@ public class MainActivity extends AppCompatActivity {
     private static final double DEMO_LONGITUDE = 11.5755;
 
     // Create native HERE objects only after initializeHere() succeeds.
-    private Location warmFix;
+    private Location warmFix, networkFix;
     private boolean foregroundStarted, warmGpsRegistered, warmNetworkRegistered;
+    private long gpsStartAt = -1L;
+    private long renderedNetworkFix = -1L;
+    private final Runnable gpsStartup = this::startGpsPositioning;
+    private final Runnable expireNetworkFix = () -> {
+        networkFix = null;
+        if (foregroundStarted && resumed && listening && stage == HUD && latestFix == null)
+            showUnavailable(POSITION_PENDING);
+    };
     private boolean resetBrightnessOnStart;
 
     private static boolean freshWarmFix(Location fix, long maxAgeMs) {
@@ -126,82 +138,106 @@ public class MainActivity extends AppCompatActivity {
         return ageMs >= 0 && ageMs < maxAgeMs;
     }
 
-    private void rememberWarmFix(Location fix) {
-        if (!freshWarmFix(fix, FIX_TIMEOUT_MS)) return;
-        if (!freshWarmFix(warmFix, FIX_TIMEOUT_MS)
-                || (fix.getElapsedRealtimeNanos() >= warmFix.getElapsedRealtimeNanos()
-                    && fix.getAccuracy() <= warmFix.getAccuracy() + 5)) {
-            warmFix = new Location(fix);
+    private boolean usableGpsFix(Location fix) {
+        return freshWarmFix(fix, FIX_TIMEOUT_MS)
+                && LocationManager.GPS_PROVIDER.equals(fix.getProvider())
+                && fix.getAccuracy() <= 35f;
+    }
+
+    private void rememberNetworkFix(Location fix) {
+        if (!freshWarmFix(fix, NETWORK_FIX_TIMEOUT_MS)
+                || !LocationManager.NETWORK_PROVIDER.equals(fix.getProvider())) return;
+        if (networkFix != null && fix.getElapsedRealtimeNanos() < networkFix.getElapsedRealtimeNanos()) return;
+        networkFix = new Location(fix);
+        handler.removeCallbacks(expireNetworkFix);
+        long ageMs = (SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos()) / 1000000L;
+        handler.postDelayed(expireNetworkFix, Math.max(0L, NETWORK_FIX_TIMEOUT_MS - ageMs));
+        if (resumed && listening && stage == HUD && !usableGpsFix(latestFix)) {
+            if (latestFix != null) showUnavailable(POSITION_PENDING);
+            else {
+                speedStatus.setText(NETWORK_POSITION);
+                renderNetworkPosition();
+            }
         }
     }
 
     private final LocationListener warmListener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
-            if (!foregroundStarted || stage == HUD_3D_DEMO || !hasFineLocation()
-                    || !freshWarmFix(location, FIX_TIMEOUT_MS)) return;
-            rememberWarmFix(location);
-            if (resumed && listening && stage == HUD && latestFix == null && location.getAccuracy() <= 35) {
-                latestFix = new Location(location);
-                lastZeroFix = -1;
-                zeroSamples = 0;
-                requestRouteIfReady();
-                followPosition();
-                handler.removeCallbacks(expireFix);
-                long ageMs = (SystemClock.elapsedRealtimeNanos() - location.getElapsedRealtimeNanos()) / 1000000L;
-                handler.postDelayed(expireFix, Math.max(0L, FIX_TIMEOUT_MS - ageMs));
-            }
+            if (!foregroundStarted || stage == HUD_3D_DEMO || !hasLocationAccess()) return;
+            rememberNetworkFix(location);
         }
         @Override public void onProviderEnabled(String provider) {}
-        @Override public void onProviderDisabled(String provider) {}
+        @Override public void onProviderDisabled(String provider) {
+            handler.removeCallbacks(expireNetworkFix);
+            networkFix = null;
+            if (foregroundStarted && resumed && listening && stage == HUD && !usableGpsFix(latestFix))
+                showUnavailable(POSITION_PENDING);
+        }
         @Override public void onStatusChanged(String provider, int status, Bundle extras) {}
     };
 
     @SuppressWarnings("MissingPermission")
     private void warmLocation() {
         if (!foregroundStarted || stage == HUD_3D_DEMO || locationManager == null) return;
-        if (!hasFineLocation()) {
+        if (!hasLocationAccess()) {
             stopWarmLocation();
             return;
         }
-        if (!warmGpsRegistered) {
-            try {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
-                        1000L, 0f, warmListener, Looper.getMainLooper());
-                warmGpsRegistered = true;
-                rememberWarmFix(locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER));
-                android.util.Log.i("VisionHUD", "Startup positioning: GPS registered");
-            } catch (SecurityException | IllegalArgumentException failure) {
-                android.util.Log.w("VisionHUD", "Startup GPS unavailable");
-            }
-        }
+        if (gpsStartAt < 0L) gpsStartAt = SystemClock.elapsedRealtime() + NETWORK_START_WINDOW_MS;
         if (!warmNetworkRegistered) {
             try {
                 if (locationManager.getAllProviders().contains(LocationManager.NETWORK_PROVIDER)) {
                     locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
-                            1000L, 0f, warmListener, Looper.getMainLooper());
+                            3000L, 0f, warmListener, Looper.getMainLooper());
                     warmNetworkRegistered = true;
                     if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER))
-                        rememberWarmFix(locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER));
-                    android.util.Log.i("VisionHUD", "Startup positioning: network registered");
+                        rememberNetworkFix(locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER));
+                    android.util.Log.i("VisionHUD", "Positioning: network registered");
                 }
             } catch (SecurityException | IllegalArgumentException failure) {
-                android.util.Log.w("VisionHUD", "Startup network location unavailable");
+                android.util.Log.w("VisionHUD", "Network positioning unavailable");
             }
+        }
+        handler.removeCallbacks(gpsStartup);
+        if (hasFineLocation() && !warmGpsRegistered) {
+            handler.postDelayed(gpsStartup, Math.max(0L, gpsStartAt - SystemClock.elapsedRealtime()));
+        }
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void startGpsPositioning() {
+        if (!foregroundStarted || stage == HUD_3D_DEMO || locationManager == null
+                || !hasFineLocation() || warmGpsRegistered) return;
+        try {
+            // One GPS listener for startup and live HUD tracking; keep network as fallback.
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
+                    1000L, 0f, listener, Looper.getMainLooper());
+            warmGpsRegistered = true;
+            android.util.Log.i("VisionHUD", "Positioning: GPS registered after network window");
+        } catch (SecurityException | IllegalArgumentException failure) {
+            android.util.Log.w("VisionHUD", "GPS positioning unavailable");
         }
     }
 
     private void stopWarmLocation() {
-        if (locationManager != null && (warmGpsRegistered || warmNetworkRegistered)) {
-            try { locationManager.removeUpdates(warmListener); }
-            catch (SecurityException | IllegalArgumentException ignored) {}
+        handler.removeCallbacks(gpsStartup);
+        handler.removeCallbacks(expireNetworkFix);
+        if (locationManager != null) {
+            try {
+                if (warmNetworkRegistered) locationManager.removeUpdates(warmListener);
+                if (warmGpsRegistered) locationManager.removeUpdates(listener);
+            } catch (SecurityException | IllegalArgumentException ignored) {}
         }
         warmGpsRegistered = false;
         warmNetworkRegistered = false;
+        gpsStartAt = -1L;
         warmFix = null;
+        networkFix = null;
+        renderedNetworkFix = -1L;
     }
 
     private GeoCoordinates demoOrigin() {
-        Location fix = latestFix != null ? latestFix : warmFix;
+        Location fix = usableGpsFix(latestFix) ? latestFix : usableGpsFix(warmFix) ? warmFix : networkFix;
         if (fix != null && SystemClock.elapsedRealtimeNanos() - fix.getElapsedRealtimeNanos() < 60000000000L)
             return new GeoCoordinates(fix.getLatitude(), fix.getLongitude());
         return new GeoCoordinates(DEMO_LATITUDE, DEMO_LONGITUDE);
@@ -255,18 +291,23 @@ public class MainActivity extends AppCompatActivity {
     private final RouteSpeedLimitProvider speedLimitProvider = new RouteSpeedLimitProvider();
     private LocationManager locationManager;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable expireFix = () -> showUnavailable("Warte auf GPS-Signal");
+    private final Runnable expireFix = () -> showUnavailable(POSITION_PENDING);
 
     private final LocationListener listener = new LocationListener() {
         @Override public void onLocationChanged(Location location) {
+            if (!foregroundStarted || stage == HUD_3D_DEMO || !hasFineLocation()) return;
+            if (!usableGpsFix(location)) return; // A poor fix must not replace a valid one.
+            warmFix = new Location(location);
             if (!listening || stage != HUD || !resumed) return;
             long ageMs = (SystemClock.elapsedRealtimeNanos()
                     - location.getElapsedRealtimeNanos()) / 1000000L;
-            if (ageMs < 0 || ageMs >= FIX_TIMEOUT_MS) {
-                showUnavailable("Keine aktuellen GPS-Daten");
-                return;
-            }
+            boolean switchingToGps = !usableGpsFix(latestFix);
             latestFix = new Location(location);
+            if (switchingToGps) {
+                android.util.Log.i("VisionHUD", "Positioning: GPS acquired");
+                clearPositionMessage();
+                speedStatus.setText("GPS");
+            }
             if (!location.hasSpeed() || !Float.isFinite(location.getSpeed()) || location.getSpeed() < 0) {
                 lastZeroFix = -1;
                 zeroSamples = 0;
@@ -305,10 +346,12 @@ public class MainActivity extends AppCompatActivity {
             handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
         }
         @Override public void onProviderDisabled(String provider) {
-            showUnavailable("GPS deaktiviert");
+            warmFix = null;
+            if (foregroundStarted && resumed && listening && stage == HUD)
+                showUnavailable(POSITION_PENDING);
         }
         @Override public void onProviderEnabled(String provider) {
-            showUnavailable("Warte auf GPS-Signal");
+            // Continue listening. Keep the network position until a usable GPS fix arrives.
         }
         @Override public void onStatusChanged(String provider, int status, Bundle extras) { }
     };
@@ -380,6 +423,7 @@ public class MainActivity extends AppCompatActivity {
             standaloneSpeedLimit = state.getBoolean("standaloneSpeedLimit", false);
             mirrored = state.getBoolean("mirrored");
             requestingPermission = state.getBoolean("requestingPermission");
+            gpsStartAt = state.getLong("gpsStartAt", -1L);
             wakeOptIn = state.getBoolean("wakeOptIn", false);
             wakePermissionAsked = state.getBoolean("wakePermissionAsked", false);
             wakePermissionPending = state.getBoolean("wakePermissionPending", false);
@@ -1835,7 +1879,9 @@ public class MainActivity extends AppCompatActivity {
         }
         if (intent.matches("(?s).*(gps|satellit|standortsignal|standort).*")
                 && intent.matches("(?s).*(warum|wann|wie|status|signal|verfügbar|empfang|funktioniert|bereit).*")) {
-            if (latestFix == null) return "Ich warte noch auf ein gültiges GPS-Signal.";
+            if (latestFix == null) return freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
+                    ? "Der ungefähre Standort ist verfügbar. GPS wird noch gesucht."
+                    : "Der Standort wird noch ermittelt.";
             return routePending ? "Das GPS-Signal ist verfügbar. Die Route wird gerade berechnet."
                     : "Das GPS-Signal ist verfügbar.";
         }
@@ -1968,10 +2014,11 @@ public class MainActivity extends AppCompatActivity {
                 container.setVisibility(View.VISIBLE);
                 if (!routeAttempted || routePending || route != null) message.setVisibility(View.GONE);
                 if (route != null) drawRoute(map, route, !offRoute && !routePending);
-                else if (latestFix != null) followPosition();
-                else {
+                else if (usableGpsFix(latestFix)) followPosition();
+                else if (!renderNetworkPosition()) {
+                    message.setGravity(Gravity.CENTER);
                     message.setVisibility(View.VISIBLE);
-                    message.setText("Warte auf GPS-Startposition …");
+                    message.setText(POSITION_PENDING);
                 }
             });
         }
@@ -1980,6 +2027,7 @@ public class MainActivity extends AppCompatActivity {
         }
         requestRouteIfReady();
         if (offRoute || (routePending && route != null)) showRouteStatus();
+        if (!usableGpsFix(latestFix)) renderNetworkPosition();
         updateEmbedded3d();
     }
 
@@ -2165,7 +2213,7 @@ public class MainActivity extends AppCompatActivity {
             showRouteStatus();
             // Show the complete route for three seconds only when stationary.
             // Movement skips the preview rather than delaying location tracking.
-            if (!selected3d() && showOverview && latestFix != null && latestFix.getSpeed() == 0f) {
+            if (!selected3d() && showOverview && canChangeMode()) {
                 startRouteOverview(map, result);
             }
             followPosition();
@@ -2185,6 +2233,43 @@ public class MainActivity extends AppCompatActivity {
             hasDisplayedPosition = false;
             displayedFixTime = -1;
             displayedBearing = null;
+            renderedNetworkFix = -1L;
+        }
+    }
+
+    // Approximate map position is separate from the GPS-only navigation/speed state.
+    private void clearPositionMessage() {
+        TextView message = findViewById(R.id.map_message);
+        String value = message.getText().toString();
+        if (value.equals(POSITION_PENDING) || value.startsWith(NETWORK_POSITION)) {
+            message.setVisibility(View.GONE);
+            message.setGravity(Gravity.CENTER);
+        }
+    }
+
+    private boolean renderNetworkPosition() {
+        if (stage != HUD || mode == SPEED || !resumed || !mapSceneReady || hereMap == null
+                || usableGpsFix(latestFix) || !freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) return false;
+        try {
+            long timestamp = networkFix.getElapsedRealtimeNanos();
+            if (renderedNetworkFix != timestamp) {
+                stopPositionAnimation(false);
+                // No navigation arrow: the centre is only an approximate position.
+                if (positionIndicator != null) positionIndicator.setActive(false);
+                double distance = Math.max(cameraDistanceMeters, networkFix.getAccuracy() * 4.0);
+                hereMap.getCamera().lookAt(new GeoCoordinates(networkFix.getLatitude(), networkFix.getLongitude()),
+                        new GeoOrientationUpdate(null, 0.0),
+                        new MapMeasure(MapMeasure.Kind.DISTANCE_IN_METERS, distance));
+                renderedNetworkFix = timestamp;
+            }
+            TextView message = findViewById(R.id.map_message);
+            message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            message.setText(NETWORK_POSITION + " (±" + Math.round(networkFix.getAccuracy()) + " m)");
+            message.setVisibility(View.VISIBLE);
+            return true;
+        } catch (RuntimeException failure) {
+            android.util.Log.w("VisionHUD", "Network position rendering failed", failure);
+            return false;
         }
     }
 
@@ -2534,7 +2619,7 @@ public class MainActivity extends AppCompatActivity {
         renderMapPreview();
         updateModeButton();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        showUnavailable("Warte auf GPS-Signal");
+        showUnavailable(POSITION_PENDING);
         startLocation();
     }
 
@@ -2543,8 +2628,13 @@ public class MainActivity extends AppCompatActivity {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
+    private boolean hasLocationAccess() {
+        return hasFineLocation() || ContextCompat.checkSelfPermission(this,
+                Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void requestSpeedAccess() {
-        if (hasFineLocation()) {
+        if (hasLocationAccess()) {
             startLocation();
         } else if (!requestingPermission) {
             requestingPermission = true;
@@ -2553,36 +2643,32 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    @SuppressWarnings("MissingPermission")
     private void startLocation() {
-        if (listening || stage != HUD) return;
-        if (!hasFineLocation()) {
-            showUnavailable("Genauer Standort erforderlich");
+        if (stage != HUD || !foregroundStarted) return;
+        if (!hasLocationAccess()) {
+            showUnavailable("Standortfreigabe fehlt");
             return;
         }
         if (locationManager == null) {
-            showUnavailable("GPS nicht verfügbar");
+            showUnavailable("Standort nicht verfügbar");
             return;
         }
-        try {
-            if (!locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                showUnavailable("GPS deaktiviert");
-                // Register anyway to receive updates if GPS is enabled later.
-            }
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
-                    1000L, 0f, listener, Looper.getMainLooper());
-            listening = true;
-            if (freshWarmFix(warmFix, FIX_TIMEOUT_MS) && warmFix.getAccuracy() <= 35) {
-                // A cached position can seed routing, but never confirms stationary interaction.
-                latestFix = new Location(warmFix);
-                requestRouteIfReady();
-                followPosition();
-                long ageMs = (SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos()) / 1000000L;
-                handler.removeCallbacks(expireFix);
-                handler.postDelayed(expireFix, Math.max(0L, FIX_TIMEOUT_MS - ageMs));
-            }
-        } catch (SecurityException | IllegalArgumentException e) {
-            showUnavailable("GPS nicht verfügbar");
+        warmLocation();
+        if (listening && usableGpsFix(latestFix)) return;
+        if (latestFix != null) showUnavailable(POSITION_PENDING);
+        listening = true;
+        if (hasFineLocation() && usableGpsFix(warmFix)) {
+            // Seed map/routing, but cached fixes do not establish stationary interaction or speed.
+            latestFix = new Location(warmFix);
+            clearPositionMessage();
+            requestRouteIfReady();
+            followPosition();
+            long ageMs = (SystemClock.elapsedRealtimeNanos() - warmFix.getElapsedRealtimeNanos()) / 1000000L;
+            handler.removeCallbacks(expireFix);
+            handler.postDelayed(expireFix, Math.max(0L, FIX_TIMEOUT_MS - ageMs));
+        } else if (freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
+            speedStatus.setText(NETWORK_POSITION);
+            renderNetworkPosition();
         }
     }
 
@@ -2591,17 +2677,24 @@ public class MainActivity extends AppCompatActivity {
         if (voiceGuidance != null) voiceGuidance.suspend();
         lastZeroFix = -1;
         zeroSamples = 0;
+        latestFix = null;
         updateModeButton();
         speedValue.setText("—");
-        speedStatus.setText(wakeOptIn && stage == HUD
-                ? message + " · Hey BMW wartet auf Standnachweis" : message);
+        boolean networkAvailable = foregroundStarted && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS);
+        speedStatus.setText(networkAvailable ? NETWORK_POSITION : message);
         renderCachedSpeedLimit();
         setLimitPulse(false);
         stopPositionAnimation(true);
         offRouteSamples = 0;
-        latestFix = null;
         if (overviewUntil != 0) endRouteOverview();
         if (positionIndicator != null) positionIndicator.setActive(false);
+        if (foregroundStarted && resumed && stage == HUD && mode != SPEED && mapSceneReady
+                && !renderNetworkPosition()) {
+            TextView status = findViewById(R.id.map_message);
+            status.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            status.setText(POSITION_PENDING);
+            status.setVisibility(View.VISIBLE);
+        }
         updateHudChrome();
     }
 
@@ -2690,7 +2783,7 @@ public class MainActivity extends AppCompatActivity {
         latestFix = null;
         setNavigationBarHidden(false);
         setLimitPulse(false);
-        if (listening && locationManager != null) locationManager.removeUpdates(listener);
+        // GPS stays subscribed for the whole foreground session, including mode selection.
         listening = false;
         lastZeroFix = -1;
         zeroSamples = 0;
@@ -2732,9 +2825,9 @@ public class MainActivity extends AppCompatActivity {
         if (code != REQUEST_LOCATION) return;
         requestingPermission = false;
         restartSession = false;
-        if (hasFineLocation()) warmLocation();
+        if (hasLocationAccess()) warmLocation();
         if (stage != HUD) return;
-        if (hasFineLocation()) {
+        if (hasLocationAccess()) {
             startLocation();
             prepareWakeAssistant();
         } else showUnavailable("Standortfreigabe fehlt");
@@ -2818,7 +2911,7 @@ public class MainActivity extends AppCompatActivity {
         resumed = true;
         if (stage == HUD_3D_DEMO) return;
         warmLocation();
-        if (!hasFineLocation() && !requestingPermission && !prefs.getBoolean("startup_location_asked", false)) {
+        if (!hasLocationAccess() && !requestingPermission && !prefs.getBoolean("startup_location_asked", false)) {
             prefs.edit().putBoolean("startup_location_asked", true).apply();
             requestSpeedAccess();
         }
@@ -2833,6 +2926,11 @@ public class MainActivity extends AppCompatActivity {
         }
         updateNavigationBar();
         if (hereMap != null) hereMap.onResume();
+        if (stage == HUD) {
+            startLocation();
+            if (usableGpsFix(latestFix)) followPosition();
+            else renderNetworkPosition();
+        }
         prepareWakeAssistant();
     }
 
@@ -2875,7 +2973,7 @@ public class MainActivity extends AppCompatActivity {
         resetBrightnessOnStart = !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         restartSession = stage == HUD && !isChangingConfigurations() && !requestingPermission && !wakePermissionPending;
         stopLocation();
-        if (stage == HUD) showUnavailable("Warte auf GPS-Signal");
+        if (stage == HUD) showUnavailable(POSITION_PENDING);
         stopWarmLocation();
         super.onStop();
     }
@@ -2886,6 +2984,7 @@ public class MainActivity extends AppCompatActivity {
         out.putBoolean("standaloneSpeedLimit", standaloneSpeedLimit);
         out.putBoolean("mirrored", mirrored);
         out.putBoolean("requestingPermission", requestingPermission);
+        out.putLong("gpsStartAt", gpsStartAt);
         out.putBoolean("wakeOptIn", wakeOptIn);
         out.putBoolean("wakePermissionAsked", wakePermissionAsked);
         out.putBoolean("wakePermissionPending", wakePermissionPending);

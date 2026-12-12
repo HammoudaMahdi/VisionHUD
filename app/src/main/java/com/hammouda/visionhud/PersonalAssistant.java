@@ -45,6 +45,9 @@ final class PersonalAssistant {
     private int inferenceToken;
     private int microphoneRetries;
     private boolean hadAnswer, awaitingFollowup, lastAnswerWasKnowledge;
+    private boolean selectionPending;
+    private int selectionTimeouts;
+    private static final long SELECTION_SILENCE_MS = 6000L;
     private Runnable sessionEnded;
     private java.util.function.Function<String, String> localSetting;
 
@@ -102,6 +105,8 @@ final class PersonalAssistant {
         }
         history.clear();
         knowledgeHistory.clear();
+        selectionPending = false;
+        selectionTimeouts = 0;
         face = null; status = null; result = null;
         localSetting = null; sessionEnded = null;
     }
@@ -143,6 +148,11 @@ final class PersonalAssistant {
         while (history.size() > 16) history.remove(0);
     }
 
+    void setSelectionContext(boolean pending) {
+        selectionPending = busy && pending;
+        selectionTimeouts = 0;
+    }
+
     /** Called only after the actual search callback; keeps the same session alive. */
     void continueAfterSearch(String message) {
         if (!busy || closed) return;
@@ -155,6 +165,14 @@ final class PersonalAssistant {
     private void handleSilence(int session) {
         if (!valid(session)) return;
         stopCapture();
+        if (selectionPending) {
+            if (++selectionTimeouts >= 2) {
+                endWith("Zielauswahl beendet.");
+            } else {
+                speakThenListen(session, "Welche Nummer soll ich auswählen?");
+            }
+            return;
+        }
         if (awaitingFollowup) {
             endWith("Sprachsitzung beendet.");
         } else if (hadAnswer) {
@@ -514,17 +532,21 @@ final class PersonalAssistant {
                     captureTimeout = () -> {
                         if (!current()) return;
                         captureTimeout = null;
-                        if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
+                        if (selectionPending || VoiceChoice.savedDestination(latestPartial) != null
+                                || VoiceChoice.index(latestPartial) > 0) {
+                            // Wait for a complete STT result before changing any route.
+                            handleSilence(session);
+                        } else if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
                         else handleSilence(session);
                     };
-                    main.postDelayed(captureTimeout, INPUT_SILENCE_MS);
+                    main.postDelayed(captureTimeout, selectionPending ? SELECTION_SILENCE_MS : INPUT_SILENCE_MS);
                 }
                 @Override public void onReadyForSpeech(Bundle p) {
                     if (current()) {
                         face.setState("listening");
                         status.setText("Ich höre zu …");
                         android.util.Log.i("VisionHUD", "Assistant STT ready");
-                        if (hadAnswer || awaitingFollowup) armSilenceTimeout();
+                        if (selectionPending || hadAnswer || awaitingFollowup) armSilenceTimeout();
                     }
                 }
                 @Override public void onBeginningOfSpeech() {
@@ -554,7 +576,9 @@ final class PersonalAssistant {
                         return;
                     }
                     if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                        if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
+                        if (selectionPending || VoiceChoice.savedDestination(latestPartial) != null
+                                || VoiceChoice.index(latestPartial) > 0) handleSilence(session);
+                        else if (!latestPartial.isEmpty()) handleTranscript(latestPartial);
                         else handleSilence(session);
                     } else {
                         endWith("Spracherkennung nicht verfügbar. Bitte gib dein Ziel ein.");
@@ -575,7 +599,9 @@ final class PersonalAssistant {
                     if (!current()) return;
                     captureTerminal = true;
                     String heard = first(b);
-                    if (heard.isEmpty()) heard = latestPartial;
+                    if (heard.isEmpty() && !selectionPending
+                            && VoiceChoice.savedDestination(latestPartial) == null
+                            && VoiceChoice.index(latestPartial) < 0) heard = latestPartial;
                     if (heard.isEmpty() || heard.length() > 1000) {
                         handleSilence(session);
                         return;
@@ -592,8 +618,9 @@ final class PersonalAssistant {
             intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
             intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, INPUT_SILENCE_MS);
+            long silence = selectionPending ? SELECTION_SILENCE_MS : INPUT_SILENCE_MS;
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silence);
+            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silence);
             if (localRecognition) intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
             recognizer.startListening(intent);
         } catch (RuntimeException e) {
@@ -635,6 +662,7 @@ final class PersonalAssistant {
         // Saved-address keywords always have priority over AI and other settings.
         String saved = VoiceChoice.savedDestination(heard);
         if (saved != null) {
+            setSelectionContext(false);
             silenceCount = 0;
             remember("user", heard);
             android.util.Log.i("VisionHUD", "Saved address voice intent=" + saved);
@@ -657,9 +685,26 @@ final class PersonalAssistant {
             }
             return;
         }
-        if (!knowledgeAllowed && (VoiceChoice.index(heard) > 0 || VoiceChoice.scroll(heard) != 0)) {
+        int choice = VoiceChoice.index(heard);
+        int scroll = VoiceChoice.scroll(heard);
+        if (choice > 0 || scroll != 0) {
+            // Number/scroll commands are UI operations, never LLM requests.
             remember("user", heard);
-            result.accept(heard);
+            silenceCount = 0;
+            selectionTimeouts = 0;
+            if (knowledgeAllowed && localSetting != null) {
+                String confirmation = localSetting.apply(heard);
+                if (!valid(session)) return;
+                if (confirmation == null) confirmation = "Es ist keine Zielliste geöffnet.";
+                remember("assistant", confirmation);
+                hadAnswer = true;
+                speakThenListen(session, confirmation);
+            } else if (result != null) result.accept(heard);
+            return;
+        }
+        if (selectionPending && VoiceChoice.normalize(heard).matches("(?:bitte )?(?:nummer|nr|das ziel|der treffer|die option)")) {
+            hadAnswer = true;
+            speakThenListen(session, "Welche Nummer meinst du?");
             return;
         }
         if (knowledgeAllowed && isHowAreYou(heard)) {

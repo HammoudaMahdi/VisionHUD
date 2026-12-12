@@ -237,6 +237,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void rememberNetworkFix(Location fix) {
         if (!foregroundStarted || networkWindowFinished || !hasLocationAccess()
+                || (networkDeadline >= 0L && SystemClock.elapsedRealtime() > networkDeadline)
                 || !freshWarmFix(fix, NETWORK_FIX_TIMEOUT_MS)) return;
         if (networkFix != null && freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
                 && fix.getAccuracy() > networkFix.getAccuracy()) return;
@@ -252,6 +253,7 @@ public class MainActivity extends AppCompatActivity {
             else {
                 speedStatus.setText(NETWORK_POSITION);
                 renderNetworkPosition();
+                requestRouteIfReady();
             }
         }
     }
@@ -393,6 +395,7 @@ public class MainActivity extends AppCompatActivity {
     };
     private Route route;
     private boolean routePending;
+    private boolean approximateRoute;
     private MapPolyline routeLine;
     private java.util.List<GeoCoordinates> routeVertices = java.util.Collections.emptyList();
     private boolean offRoute;
@@ -434,6 +437,7 @@ public class MainActivity extends AppCompatActivity {
             boolean switchingToGps = !usableGpsFix(latestFix);
             latestFix = new Location(location);
             if (switchingToGps) {
+                discardApproximateRoute();
                 android.util.Log.i("VisionHUD", "Positioning: GPS acquired");
                 clearPositionMessage();
                 speedStatus.setText(gnssStatusLabel());
@@ -1986,7 +1990,7 @@ public class MainActivity extends AppCompatActivity {
         String target = "home".equals(key) ? "nach Hause" : "zur Arbeit";
         android.util.Log.i("VisionHUD", "Saved destination selected: " + key + ", routing pending=" + routePending);
         if (routePending) return "Ich berechne die Route " + target + ".";
-        return "Ziel " + name + " ausgewählt. Ich warte auf eine ausreichend genaue GPS-Position.";
+        return "Ziel " + name + " ausgewählt. Ich warte auf eine ausreichend genaue Position.";
     }
 
     private String handleParkedAssistantSetting(String transcript) {
@@ -2092,7 +2096,7 @@ public class MainActivity extends AppCompatActivity {
         detailManeuver.setVisibility(visible ? View.VISIBLE : View.GONE);
         detailRemaining.setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
-        double fraction = routePending || offRoute || voiceGuidance == null ? Double.NaN : voiceGuidance.remainingFraction(latestFix);
+        double fraction = approximateRoute || routePending || offRoute || voiceGuidance == null ? Double.NaN : voiceGuidance.remainingFraction(latestFix);
         detailManeuver.setText(Double.isFinite(fraction) ? voiceGuidance.nextManeuverPreview(latestFix) : "Manöver · GPS wird geprüft");
         if (!Double.isFinite(fraction)) { detailRemaining.setText("Reststrecke und Ankunft · GPS wird geprüft"); return; }
         long minutes = Math.max(0, Math.round(route.getDuration().getSeconds() * fraction / 60.0));
@@ -2171,7 +2175,27 @@ public class MainActivity extends AppCompatActivity {
         updateEmbedded3d();
     }
 
+    private void discardApproximateRoute() {
+        if (!approximateRoute) return;
+        routeGeneration++;
+        approximateRoute = false;
+        routePending = false;
+        route = null;
+        routeAttempted = false;
+        routeVertices = java.util.Collections.emptyList();
+        nextRouteRequestAt = 0;
+        if (voiceGuidance != null) voiceGuidance.clearRoute();
+        speedLimitProvider.clear();
+        if (hereMap != null && routeLine != null) {
+            try { hereMap.getMapScene().removeMapPolyline(routeLine); }
+            catch (RuntimeException ignored) {}
+        }
+        routeLine = null;
+        updateRouteSummary();
+    }
+
     private void resetNavigationTracking() {
+        approximateRoute = false;
         if (embedded3d != null) embedded3d.setPreviewStatus("HERE-Route wird geprüft …");
         embedded3dSource = null;
         embedded3dGeometry = null;
@@ -2223,18 +2247,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void requestRouteIfReady() {
-        if (mode == SPEED || stage != HUD || destination == null || routingEngine == null
-                || latestFix == null || !latestFix.hasAccuracy() || latestFix.getAccuracy() > 35
-                || latestFix.getAccuracy() <= 0 || !Float.isFinite(latestFix.getAccuracy())) return;
-        long age = (SystemClock.elapsedRealtimeNanos() - latestFix.getElapsedRealtimeNanos()) / 1000000L;
-        if (age < 0 || age >= FIX_TIMEOUT_MS) return;
-        checkRouteDeviation(latestFix);
-        if (route != null) showRouteStatus();
+        if (mode == SPEED || stage != HUD || destination == null || routingEngine == null) return;
+        boolean gps = usableGpsFix(latestFix);
+        if (gps) discardApproximateRoute();
+        Location originFix = gps ? latestFix : networkFix;
+        if (!gps && (!freshWarmFix(originFix, NETWORK_FIX_TIMEOUT_MS)
+                || originFix.getAccuracy() > 500f)) return;
+        if (gps) checkRouteDeviation(latestFix);
+        if (route != null && gps) showRouteStatus();
         if (routePending || (route != null && !offRoute)
                 || SystemClock.elapsedRealtime() < nextRouteRequestAt) return;
         final boolean replacing = route != null;
         TextView message = findViewById(R.id.map_message);
-        GeoCoordinates origin = new GeoCoordinates(latestFix.getLatitude(), latestFix.getLongitude());
+        GeoCoordinates origin = new GeoCoordinates(originFix.getLatitude(), originFix.getLongitude());
+        approximateRoute = !gps;
         routeAttempted = true;
         routePending = true;
         android.util.Log.i("VisionHUD", "Navigation route request started");
@@ -2274,11 +2300,17 @@ public class MainActivity extends AppCompatActivity {
                     offRoute = false;
                     offRouteSamples = 0;
                     lastRouteCheckFix = -1;
-                    speedLimitProvider.setRoute(route);
-                    if (voiceGuidance != null) voiceGuidance.setRoute(route);
+                    if (!approximateRoute) {
+                        speedLimitProvider.setRoute(route);
+                        if (voiceGuidance != null) voiceGuidance.setRoute(route);
+                    } else {
+                        speedLimitProvider.clear();
+                        if (voiceGuidance != null) voiceGuidance.clearRoute();
+                    }
                     updateRouteSummary();
                     if (hereMap != null && mapSceneReady) drawRoute(hereMap, route, !replacing);
-                    if (latestFix != null) {
+                    if (approximateRoute) renderNetworkPosition();
+                    if (!approximateRoute && latestFix != null) {
                         long fixAge = (SystemClock.elapsedRealtimeNanos()
                                 - latestFix.getElapsedRealtimeNanos()) / 1000000L;
                         if (fixAge >= 0 && fixAge < FIX_TIMEOUT_MS) updateSpeedLimit(latestFix);
@@ -2350,6 +2382,10 @@ public class MainActivity extends AppCompatActivity {
             map.getMapScene().addMapPolyline(line);
             if (routeLine != null) map.getMapScene().removeMapPolyline(routeLine);
             routeLine = line;
+            if (approximateRoute) {
+                renderNetworkPosition();
+                return;
+            }
             showRouteStatus();
             // Show the complete route for three seconds only when stationary.
             // Movement skips the preview rather than delaying location tracking.
@@ -2404,7 +2440,8 @@ public class MainActivity extends AppCompatActivity {
             }
             TextView message = findViewById(R.id.map_message);
             message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            message.setText(NETWORK_POSITION + " (±" + Math.round(networkFix.getAccuracy()) + " m)");
+            message.setText(NETWORK_POSITION + " (±" + Math.round(networkFix.getAccuracy()) + " m)"
+                    + (approximateRoute ? " · Routenvorschau" : ""));
             message.setVisibility(View.VISIBLE);
             return true;
         } catch (RuntimeException failure) {
@@ -2539,7 +2576,7 @@ public class MainActivity extends AppCompatActivity {
             String duration = minutes >= 60
                     ? (minutes / 60) + " h " + (minutes % 60) + " min" : minutes + " min";
             String summary = String.format(java.util.Locale.GERMANY,
-                    cleanMap() ? "%s  ·  %.1f km" : "Gesamtroute: %s  ·  %.1f km",
+                    approximateRoute ? "Vorschau ≈ %s · %.1f km" : cleanMap() ? "%s  ·  %.1f km" : "Gesamtroute: %s  ·  %.1f km",
                     duration, route.getLengthInMeters() / 1000.0);
             if (!cleanMap() && destinationName != null && !destinationName.isEmpty()) {
                 summary = destinationName + "\n" + summary;
@@ -2810,6 +2847,7 @@ public class MainActivity extends AppCompatActivity {
         } else if (freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)) {
             speedStatus.setText(NETWORK_POSITION);
             renderNetworkPosition();
+            requestRouteIfReady();
         }
     }
 

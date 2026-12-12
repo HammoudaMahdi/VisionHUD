@@ -49,6 +49,15 @@ public class SavedDestinationTest {
         }
     }
 
+    @Test public void expandedSavedDestinationCommands() {
+        assertEquals("home", VoiceChoice.savedDestination("Bitte bring mich zu mir nach Hause"));
+        assertEquals("home", VoiceChoice.savedDestination("Leite mich heim"));
+        assertEquals("work", VoiceChoice.savedDestination("Bring mich zu meinem Arbeitsplatz"));
+        assertEquals("work", VoiceChoice.savedDestination("Führe mich zu meiner Firma"));
+        assertEquals("work", VoiceChoice.savedWakeDestination("Hey BMW, bring mich ins Büro"));
+        assertNull(VoiceChoice.savedDestination("Bring mich nicht nach Hause"));
+    }
+
     @Test public void providerPreservesAlias() {
         assertEquals("Zuhause", GemmaLocalProvider.destinationSearch("Bring mich nach Hause").query);
         assertEquals("Arbeit", GemmaLocalProvider.destinationSearch("Fahre mich zur Arbeit").query);

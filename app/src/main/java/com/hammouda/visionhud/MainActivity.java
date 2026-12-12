@@ -123,11 +123,13 @@ public class MainActivity extends AppCompatActivity {
     private long gpsStartAt = -1L;
     private long renderedNetworkFix = -1L;
     private final Runnable gpsStartup = this::startGpsPositioning;
-    private final Runnable expireNetworkFix = () -> {
+    private final Runnable expireNetworkFix = this::expireNetworkPosition;
+
+    private void expireNetworkPosition() {
         networkFix = null;
         if (foregroundStarted && resumed && listening && stage == HUD && latestFix == null)
             showUnavailable(POSITION_PENDING);
-    };
+    }
     private boolean resetBrightnessOnStart;
 
     private static boolean freshWarmFix(Location fix, long maxAgeMs) {

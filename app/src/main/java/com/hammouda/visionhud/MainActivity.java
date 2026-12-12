@@ -122,7 +122,7 @@ public class MainActivity extends AppCompatActivity {
     // Create native HERE objects only after initializeHere() succeeds.
     private Location warmFix, networkFix;
     private boolean foregroundStarted, warmGpsRegistered, warmNetworkRegistered;
-    private boolean networkSearchComplete;
+    private boolean networkSearchComplete, gpsSearchAnnounced;
     private com.google.android.gms.tasks.CancellationTokenSource fusedCancellation;
     // EGNOS is an SBAS service. The device GNSS firmware applies corrections
     // when supported; Android's public API cannot enable EGNOS or prove that
@@ -622,6 +622,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void beginSession() {
+        gpsSearchAnnounced = false;
         visualDriving = false;
         visualMotionSamples = visualStillSamples = 0;
         visualLastSample = -1;
@@ -1205,11 +1206,8 @@ public class MainActivity extends AppCompatActivity {
         else wakeAssistantPanel.bringToFront();
         if (approximateRoute && route != null) {
             if (ensureEmbeddedRouteGeometry()) {
-                String source = usableGpsFix(latestFix) ? "Route wird aktualisiert"
-                        : freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
-                        ? "Netzwerk ±" + approximateRouteAccuracy + " m"
-                        : "Letzte Routenvorschau · Standort wird aktualisiert";
-                embedded3d.setPlanningRoutePreview(embedded3dGeometry, source);
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, "Routenvorschau");
+                maybeAnnounceGpsSearch();
             } else {
                 embedded3d.setPreviewStatus("HERE-Geometrie nicht verfügbar");
             }
@@ -1231,8 +1229,7 @@ public class MainActivity extends AppCompatActivity {
             if (latestFix != null && latestFix.hasSpeed() && latestFix.getSpeed() > 0f) {
                 embedded3d.setPreviewStatus("3D-Vorschau nur im Stand");
             } else if (route != null && ensureEmbeddedRouteGeometry()) {
-                embedded3d.setPlanningRoutePreview(embedded3dGeometry, usableGpsFix(latestFix)
-                        ? "GNSS · Stand wird geprüft" : "Letzte Route · Standort wird aktualisiert");
+                embedded3d.setPlanningRoutePreview(embedded3dGeometry, "Routenvorschau");
             } else {
                 embedded3d.setPreviewStatus(routePending ? "3D-Route wird berechnet …" : positioningMessage());
             }
@@ -1259,6 +1256,16 @@ public class MainActivity extends AppCompatActivity {
         embedded3d.setPreviewReadouts("0", limit);
         embedded3d.setRoutePreview(embedded3dGeometry,
                 embedded3dGeometry.length * Math.max(0, Math.min(1, 1 - fraction)));
+    }
+
+    private void maybeAnnounceGpsSearch() {
+        if (gpsSearchAnnounced || !foregroundStarted || !resumed || !listening
+                || stage != HUD || usableGpsFix(latestFix)
+                || !freshWarmFix(networkFix, NETWORK_FIX_TIMEOUT_MS)
+                || voiceGuidance == null || assistant == null || assistant.isBusy()
+                || wakeRecognizer != null || wakePanelVisible()) return;
+        if (voiceGuidance.speakPositionStatus("Suche nach einem GNSS-Signal."))
+            gpsSearchAnnounced = true;
     }
 
     private boolean ensureEmbeddedRouteGeometry() {
@@ -2329,7 +2336,7 @@ public class MainActivity extends AppCompatActivity {
     private void showRouteStatus() {
         TextView message = findViewById(R.id.map_message);
         if (route != null && (offRoute || routePending)) {
-            if (embedded3d != null) embedded3d.setPreviewStatus("Route wird neu berechnet …");
+            // Preserve the rendered geometry while a replacement route is requested.
             message.setText(routePending ? "Route wird neu berechnet …"
                     : "Route nicht aktuell · Neuberechnung ausstehend");
             message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -2417,6 +2424,7 @@ public class MainActivity extends AppCompatActivity {
                     if (hereMap != null && mapSceneReady) drawRoute(hereMap, route, !replacing);
                     if (approximateRoute) renderNetworkPosition();
                     updateEmbedded3d();
+                    if (approximateRoute) maybeAnnounceGpsSearch();
                     if (!approximateRoute && latestFix != null) {
                         long fixAge = (SystemClock.elapsedRealtimeNanos()
                                 - latestFix.getElapsedRealtimeNanos()) / 1000000L;
@@ -2556,7 +2564,7 @@ public class MainActivity extends AppCompatActivity {
             message.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             message.setText(NETWORK_POSITION + " (±" + Math.round(networkFix.getAccuracy()) + " m)"
                     + (approximateRoute ? " · Routenvorschau" : ""));
-            message.setVisibility(View.VISIBLE);
+            message.setVisibility(selected3d() && route != null ? View.GONE : View.VISIBLE);
             return true;
         } catch (RuntimeException failure) {
             android.util.Log.w("VisionHUD", "Network position rendering failed", failure);
@@ -2773,7 +2781,9 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         lastChromeStopped = inHud ? stopped : null;
-        boolean summaryVisible = inHud && (!selected3d() || approximateRoute)
+        // 3D already has its own summary; an extra header changes the
+        // renderer's aspect ratio when positioning switches source.
+        boolean summaryVisible = inHud && !selected3d()
                 && mode != SPEED && route != null && stopped && cleanMap();
         brandHeader.setVisibility(!inHud || stopped ? View.VISIBLE : View.GONE);
         routeSummary.setVisibility(summaryVisible ? View.VISIBLE : View.GONE);

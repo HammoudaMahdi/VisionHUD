@@ -827,7 +827,10 @@ public class MainActivity extends AppCompatActivity {
         addAction(demo, "3D-HUD im Stand ansehen", false, this::open3dDemo);
         LinearLayout routeDemo = new LinearLayout(this);
         content.addView(routeDemo);
-        addAction(routeDemo, "Navigationsdemo · echte HERE-Route", false, this::openRealRouteDemo);
+        addAction(routeDemo, "2D-Navigationsdemo · HERE", false, () -> openRealRouteDemo(false));
+        LinearLayout routeDemo3d = new LinearLayout(this);
+        content.addView(routeDemo3d);
+        addAction(routeDemo3d, "3D-Navigationsdemo · HERE", false, () -> openRealRouteDemo(true));
         for (String key : new String[]{"home", "work"}) {
             LinearLayout row = new LinearLayout(this);
             content.addView(row);
@@ -895,14 +898,14 @@ public class MainActivity extends AppCompatActivity {
         showCustomDialog(content);
     }
 
-    private void openRealRouteDemo() {
+    private void openRealRouteDemo(boolean threeD) {
         if (!initializeHere()) {
             Toast.makeText(this, "HERE nicht verfügbar", Toast.LENGTH_LONG).show();
             return;
         }
         // Separate activity: does not replace live routing or write synthetic GPS.
         android.content.Intent intent = new android.content.Intent(this, HudRouteDemoActivity.class);
-        intent.putExtra("3d", NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)));
+        intent.putExtra("3d", threeD);
         intent.putExtra("mirror", prefs.getBoolean(ALWAYS_MIRROR, false));
         intent.putExtra("detail", !cleanMap());
         startActivity(intent);

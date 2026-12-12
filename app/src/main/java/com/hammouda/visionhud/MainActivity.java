@@ -31,6 +31,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.location.GnssStatus;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -121,6 +122,92 @@ public class MainActivity extends AppCompatActivity {
     private Location warmFix, networkFix;
     private boolean foregroundStarted, warmGpsRegistered, warmNetworkRegistered;
     private long gpsStartAt = -1L;
+    // EGNOS is an SBAS service. The device GNSS firmware applies corrections
+    // when supported; Android's public API cannot enable EGNOS or prove that
+    // a particular correction was applied. Satellite status is diagnostic only.
+    private boolean sbasMonitorRegistered;
+    private long sbasStatusAt = -1L;
+    private int sbasVisible, sbasUsed;
+    private String sbasPrns = "";
+    private final GnssStatus.Callback sbasMonitor = new GnssStatus.Callback() {
+        @Override public void onSatelliteStatusChanged(GnssStatus status) {
+            if (!foregroundStarted || !warmGpsRegistered || !hasFineLocation()) return;
+            int visible = 0, used = 0;
+            java.util.TreeSet<Integer> prns = new java.util.TreeSet<>();
+            for (int i = 0; i < status.getSatelliteCount(); i++) {
+                if (status.getConstellationType(i) != GnssStatus.CONSTELLATION_SBAS) continue;
+                visible++;
+                prns.add(status.getSvid(i));
+                if (status.usedInFix(i)) used++;
+            }
+            String ids = prns.toString();
+            boolean changed = sbasStatusAt < 0 || visible != sbasVisible
+                    || used != sbasUsed || !ids.equals(sbasPrns);
+            sbasVisible = visible;
+            sbasUsed = used;
+            sbasPrns = ids;
+            sbasStatusAt = SystemClock.elapsedRealtime();
+            if (changed) android.util.Log.i("VisionHUD", "SBAS visible=" + visible
+                    + " usedInFix=" + used + " SVIDs=" + ids
+                    + " (correction source/application not verified)");
+            refreshGnssStatusLabel();
+        }
+        @Override public void onStopped() {
+            resetSbasStatus();
+            refreshGnssStatusLabel();
+        }
+    };
+
+    private boolean freshSbasStatus() {
+        long age = SystemClock.elapsedRealtime() - sbasStatusAt;
+        return sbasStatusAt >= 0L && age >= 0L && age < 10000L;
+    }
+
+    private String gnssStatusLabel() {
+        // Never promote an inaccurate fix based on SBAS reception.
+        return freshSbasStatus() && sbasUsed > 0 ? "GNSS · SBAS im Fix" : "GNSS";
+    }
+
+    private void refreshGnssStatusLabel() {
+        if (!foregroundStarted || !resumed || !listening || stage != HUD
+                || !usableGpsFix(latestFix) || speedStatus == null) return;
+        String next = gnssStatusLabel();
+        if (!next.contentEquals(speedStatus.getText())) speedStatus.setText(next);
+    }
+
+    private void resetSbasStatus() {
+        sbasStatusAt = -1L;
+        sbasVisible = sbasUsed = 0;
+        sbasPrns = "";
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void startSbasMonitoring() {
+        if (sbasMonitorRegistered || locationManager == null || !hasFineLocation()) return;
+        try {
+            sbasMonitorRegistered = locationManager.registerGnssStatusCallback(sbasMonitor, handler);
+        } catch (RuntimeException failure) {
+            android.util.Log.w("VisionHUD", "SBAS diagnostics unavailable", failure);
+        }
+    }
+
+    private void stopSbasMonitoring() {
+        if (sbasMonitorRegistered && locationManager != null) {
+            try { locationManager.unregisterGnssStatusCallback(sbasMonitor); }
+            catch (RuntimeException ignored) {}
+        }
+        sbasMonitorRegistered = false;
+        resetSbasStatus();
+    }
+
+    private String sbasDiagnosticSummary() {
+        if (!hasFineLocation()) return "EGNOS / SBAS: Genauer Standort nicht freigegeben.";
+        if (!freshSbasStatus()) return "EGNOS / SBAS: Noch keine aktuellen Satellitendaten.";
+        if (sbasVisible == 0) return "EGNOS / SBAS: Keine SBAS-Satelliten gemeldet.";
+        return "EGNOS / SBAS: " + sbasVisible + " gemeldet, " + sbasUsed
+                + " im Fix gemeldet. SVIDs: " + sbasPrns
+                + ". Korrekturanwendung nicht verifizierbar.";
+    }
     private long renderedNetworkFix = -1L;
     private final Runnable gpsStartup = this::startGpsPositioning;
     private final Runnable expireNetworkFix = this::expireNetworkPosition;
@@ -215,6 +302,7 @@ public class MainActivity extends AppCompatActivity {
             locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER,
                     1000L, 0f, listener, Looper.getMainLooper());
             warmGpsRegistered = true;
+            startSbasMonitoring();
             android.util.Log.i("VisionHUD", "Positioning: GPS registered after network window");
         } catch (SecurityException | IllegalArgumentException failure) {
             android.util.Log.w("VisionHUD", "GPS positioning unavailable");
@@ -222,6 +310,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void stopWarmLocation() {
+        stopSbasMonitoring();
         handler.removeCallbacks(gpsStartup);
         handler.removeCallbacks(expireNetworkFix);
         if (locationManager != null) {
@@ -308,7 +397,7 @@ public class MainActivity extends AppCompatActivity {
             if (switchingToGps) {
                 android.util.Log.i("VisionHUD", "Positioning: GPS acquired");
                 clearPositionMessage();
-                speedStatus.setText("GPS");
+                speedStatus.setText(gnssStatusLabel());
             }
             if (!location.hasSpeed() || !Float.isFinite(location.getSpeed()) || location.getSpeed() < 0) {
                 lastZeroFix = -1;
@@ -335,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
             if (!zero && overviewUntil != 0) endRouteOverview();
             updateModeButton();
             speedValue.setText(String.valueOf(Math.round(location.getSpeed() * 3.6f)));
-            speedStatus.setText("GPS");
+            speedStatus.setText(gnssStatusLabel());
             if (mode != SPEED) requestRouteIfReady();
             updateSpeedLimit(location);
             if (mode != SPEED && voiceGuidance != null) {
@@ -348,6 +437,7 @@ public class MainActivity extends AppCompatActivity {
             handler.postDelayed(expireFix, FIX_TIMEOUT_MS - ageMs);
         }
         @Override public void onProviderDisabled(String provider) {
+            resetSbasStatus();
             warmFix = null;
             if (foregroundStarted && resumed && listening && stage == HUD)
                 showUnavailable(POSITION_PENDING);
@@ -865,6 +955,9 @@ public class MainActivity extends AppCompatActivity {
     private void showHomeSettings() {
         if (dialog != null) dialog.dismiss();
         LinearLayout content = newDialogContent("SYSTEM", "Einstellungen", "VisionHUD personalisieren");
+        TextView positioning = label(sbasDiagnosticSummary(), 13, 0xffc7d2df, "sans-serif");
+        positioning.setPadding(dp(8), dp(6), dp(8), dp(6));
+        content.addView(positioning);
         LinearLayout nav = new LinearLayout(this);
         content.addView(nav);
         addAction(nav, "Navigationsdarstellung: " + (NAV_3D.equals(prefs.getString(NAV_DISPLAY, NAV_CLASSIC)) ? "3D (Standvorschau)" : "Klassisch"), false, () -> showNavigationDisplayPicker(false));
@@ -2662,6 +2755,7 @@ public class MainActivity extends AppCompatActivity {
         if (hasFineLocation() && usableGpsFix(warmFix)) {
             // Seed map/routing, but cached fixes do not establish stationary interaction or speed.
             latestFix = new Location(warmFix);
+            speedStatus.setText(gnssStatusLabel());
             clearPositionMessage();
             requestRouteIfReady();
             followPosition();

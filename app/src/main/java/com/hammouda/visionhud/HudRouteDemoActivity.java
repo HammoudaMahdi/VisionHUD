@@ -32,7 +32,8 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private Route route;
     private TextView status, speed, maneuver, summary;
     private Button play, restart, rateButton, assistantButton;
-    private LinearLayout assistantPanel;
+    private LinearLayout assistantPanel, demoDisplay;
+    private Button mirrorButton;
     private AssistantFaceView assistantFace;
     private boolean assistantVisible;
     private final Runnable tick = new Runnable() {
@@ -51,12 +52,23 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         threeD = getIntent().getBooleanExtra("3d", false);
-        mirrored = getIntent().getBooleanExtra("mirror", false);
+        mirrored = state != null ? state.getBoolean("demoMirror", getIntent().getBooleanExtra("mirror", false))
+                : getIntent().getBooleanExtra("mirror", false);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.BLACK);
         root.setPadding(dp(10), dp(6), dp(10), dp(6));
         root.setKeepScreenOn(true);
+        if (!threeD) {
+            androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+                androidx.core.graphics.Insets safe = insets.getInsets(
+                        androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                        | androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(dp(6) + safe.left, dp(4) + safe.top,
+                        dp(6) + safe.right, dp(4) + safe.bottom);
+                return insets;
+            });
+        }
         TextView banner = text("VISIONHUD  /  DEMO · NUR IM STAND", 16, 0xff8fe9ff);
         root.addView(banner, new LinearLayout.LayoutParams(-1, -2));
         status = text(threeD ? "München · Beispielroute Richtung BMW Welt" : "2D · Standbild · Beispieldaten", 13, Color.WHITE);
@@ -70,6 +82,7 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             root.addView(renderer, new LinearLayout.LayoutParams(-1, 0, 1));
         } else {
             LinearLayout display = new LinearLayout(this);
+            demoDisplay = display;
             display.setOrientation(LinearLayout.HORIZONTAL);
             display.setScaleX(mirrored ? -1f : 1f);
             staticMap = new StaticMapPreview(this);
@@ -137,11 +150,42 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
             button(controls, "Autobahn", () -> setStaticScene(4));
             assistantButton = button(controls, "PA", this::toggleAssistantPreview);
             assistantButton.setContentDescription("Personal Assistant einblenden");
+            mirrorButton = button(controls, "Spiegeln", () -> {
+                mirrored = !mirrored;
+                applyDemoMirror();
+            });
+            applyDemoMirror();
         }
         button(controls, "Ende", this::finish);
         root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
         setContentView(root);
-        if (threeD) requestRoute(); else setStaticScene(3);
+        if (threeD) requestRoute();
+        else {
+            androidx.core.view.ViewCompat.requestApplyInsets(root);
+            int scene = state == null ? 3 : state.getInt("demoScene", 3);
+            setStaticScene(Math.max(0, Math.min(4, scene)));
+            if (state != null && state.getBoolean("demoAssistant", false)) toggleAssistantPreview();
+        }
+    }
+
+    private void applyDemoMirror() {
+        if (threeD || demoDisplay == null || mirrorButton == null) return;
+        float scale = mirrored ? -1f : 1f;
+        demoDisplay.setScaleX(scale);
+        if (summary != null) summary.setScaleX(scale);
+        mirrorButton.setText(mirrored ? "Spiegel: an" : "Spiegel: aus");
+        mirrorButton.setContentDescription(mirrored
+                ? "Spiegelung ausschalten" : "Spiegelung einschalten");
+        mirrorButton.setSelected(mirrored);
+    }
+
+    @Override protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean("demoMirror", mirrored);
+        if (!threeD && staticMap != null) {
+            outState.putInt("demoScene", staticMap.scene);
+            outState.putBoolean("demoAssistant", assistantVisible);
+        }
     }
 
     private void setStaticScene(int scene) {
@@ -190,9 +234,32 @@ public final class HudRouteDemoActivity extends AppCompatActivity {
     private Button button(LinearLayout row, String title, Runnable action) {
         Button b = new Button(this);
         b.setText(title); b.setAllCaps(false);
-        if (!threeD) { b.setMinWidth(0); b.setMinimumWidth(0); b.setPadding(dp(2), 0, dp(2), 0); b.setTextSize(12); }
         b.setOnClickListener(v -> action.run());
-        row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!threeD) {
+            b.setMinWidth(0); b.setMinimumWidth(0);
+            b.setMinHeight(0); b.setMinimumHeight(0);
+            b.setSingleLine(true);
+            b.setPadding(dp(2), 0, dp(2), 0);
+            b.setIncludeFontPadding(false);
+            b.setTextColor(Color.WHITE);
+            b.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+            android.graphics.drawable.StateListDrawable background = new android.graphics.drawable.StateListDrawable();
+            int[] colors = {0xff375b7e, 0xff244965, 0xff182635};
+            int[][] states = {{android.R.attr.state_pressed}, {android.R.attr.state_selected}, {}};
+            for (int i = 0; i < colors.length; i++) {
+                android.graphics.drawable.GradientDrawable shape = new android.graphics.drawable.GradientDrawable();
+                shape.setColor(colors[i]);
+                shape.setCornerRadius(dp(6));
+                background.addState(states[i], shape);
+            }
+            b.setBackgroundTintList(null);
+            b.setBackground(background);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+            lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            row.addView(b, lp);
+        } else {
+            row.addView(b, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         return b;
     }
 

@@ -25,6 +25,7 @@ final class PersonalAssistant {
     private final ArrayList<AiProvider.Turn> history = new ArrayList<>();
     private final ArrayList<AiProvider.Turn> knowledgeHistory = new ArrayList<>();
     private SpeechRecognizer recognizer, interruptionRecognizer;
+    private VadMonitor vadMonitor;
     private boolean captureTerminal, interruptionTerminal;
     private Runnable interruptionRetry, interruptionDeadline;
     private boolean bargeActive;
@@ -192,8 +193,8 @@ final class PersonalAssistant {
 
     private void speakThenListen(int session, String message) {
         if (!valid(session)) return;
-        // Normal dialogue capture stays paused during playback. In the parked
-        // HUD, a separate recognizer accepts only an explicit final stop phrase.
+        // Normal STT stays paused during TTS. Parked-only acoustic VAD listens
+        // through a separate echo-cancelled microphone stream.
         stopCapture();
         stopInterruptionCapture();
         clearPendingPlayback();
@@ -235,9 +236,8 @@ final class PersonalAssistant {
                 main.post(next);
             } else if (knowledgeAllowed) {
                 main.postDelayed(() -> {
-                    if (interruptionActive(session, token))
-                        startInterruptionCapture(session, token, spoken);
-                }, 250L);
+                    if (interruptionActive(session, token)) startVadMonitor(session, token);
+                }, 180L);
             }
         } catch (RuntimeException failure) {
             android.util.Log.w("VisionHUD", "Assistant TTS failed", failure);
@@ -260,6 +260,9 @@ final class PersonalAssistant {
     // Parked-only barge-in. Keep the same recognizer until the complete new utterance.
     // Android STT owns its audio input: lexical echo rejection, not hardware AEC.
     private void stopInterruptionCapture() {
+        VadMonitor oldVad = vadMonitor;
+        vadMonitor = null;
+        if (oldVad != null) oldVad.stop();
         if (interruptionRetry != null) main.removeCallbacks(interruptionRetry);
         interruptionRetry = null;
         if (interruptionDeadline != null) main.removeCallbacks(interruptionDeadline);
@@ -317,75 +320,132 @@ final class PersonalAssistant {
         return novel.size() >= 2;
     }
 
-    private void retryInterruption(int session, int token, String spoken) {
-        if (!interruptionActive(session, token) || interruptionRetry != null) return;
-        interruptionRetry = () -> {
-            interruptionRetry = null;
-            startInterruptionCapture(session, token, spoken);
-        };
-        main.postDelayed(interruptionRetry, 250);
-    }
-
-    static boolean isExplicitVoiceStop(String heard, String spoken) {
-        String words = speechWords(heard);
-        if (!words.matches("(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe|b m we|be em we) (?:stopp?|warte(?: kurz)?|hör auf|abbruch)"))
-            return false;
-        // Never act on a stop phrase which is itself part of the TTS output.
-        // Conservatively disable voice stop for answers containing a wake prefix.
-        return !speechWords(spoken).matches(".*(?:^| )(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe|b m we|be em we)(?: |$).*");
-    }
-
-    @SuppressWarnings("MissingPermission")
-    private void startInterruptionCapture(int session, int token, String spoken) {
+    private void startVadMonitor(int session, int token) {
         if (!knowledgeAllowed || !interruptionActive(session, token)
-                || interruptionRecognizer != null || speechFallback == null) return;
-        if (android.os.Build.VERSION.SDK_INT < 31
-                || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return;
-        try {
-            SpeechRecognizer active = SpeechRecognizer.createOnDeviceSpeechRecognizer(context);
-            interruptionRecognizer = active;
-            active.setRecognitionListener(new RecognitionListener() {
-                private boolean current() {
-                    return interruptionRecognizer == active && interruptionActive(session, token);
+                || speechFallback == null || vadMonitor != null) return;
+        VadMonitor monitor = new VadMonitor(() -> main.post(() -> {
+            if (vadMonitor == null || !knowledgeAllowed || !interruptionActive(session, token)
+                    || speechFallback == null) return;
+            android.util.Log.i("VisionHUD", "AEC/VAD: probable near-end speech");
+            interruptSpeech();
+        }));
+        vadMonitor = monitor;
+        monitor.start();
+    }
+
+    /**
+     * Experimental on-device voice activity detector. This is not a speaker
+     * classifier: AEC removes playback where supported; an adaptive level and
+     * voiced-periodicity gate detects probable speech in the residual signal.
+     * No PCM is stored or transmitted. Fail closed if AEC is unavailable.
+     */
+    private static final class VadMonitor implements Runnable {
+        private static final int RATE = 16000, FRAME = 320;
+        private final Runnable detected;
+        private volatile boolean running = true;
+        VadMonitor(Runnable detected) { this.detected = detected; }
+        void start() { new Thread(this, "VisionHUD-AEC-VAD").start(); }
+        void stop() { running = false; }
+
+        @SuppressWarnings("MissingPermission")
+        @Override public void run() {
+            android.media.AudioRecord recorder = null;
+            android.media.audiofx.AcousticEchoCanceler aec = null;
+            android.media.audiofx.NoiseSuppressor ns = null;
+            boolean found = false;
+            try {
+                if (!running || !android.media.audiofx.AcousticEchoCanceler.isAvailable()) {
+                    android.util.Log.i("VisionHUD", "AEC/VAD unavailable; using normal turn taking");
+                    return;
                 }
-                @Override public void onReadyForSpeech(Bundle p) {}
-                @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float v) {}
-                @Override public void onBufferReceived(byte[] b) {}
-                @Override public void onEndOfSpeech() {}
-                @Override public void onPartialResults(Bundle b) {
-                    // Partial transcripts can be echoes; never interrupt on them.
+                int min = android.media.AudioRecord.getMinBufferSize(RATE,
+                        android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT);
+                if (min <= 0) return;
+                recorder = new android.media.AudioRecord(
+                        android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        RATE, android.media.AudioFormat.CHANNEL_IN_MONO,
+                        android.media.AudioFormat.ENCODING_PCM_16BIT, Math.max(min, FRAME * 8));
+                if (recorder.getState() != android.media.AudioRecord.STATE_INITIALIZED) return;
+                aec = android.media.audiofx.AcousticEchoCanceler.create(recorder.getAudioSessionId());
+                if (aec == null || (!aec.getEnabled() && aec.setEnabled(true) != 0)
+                        || !aec.getEnabled()) return;
+                if (android.media.audiofx.NoiseSuppressor.isAvailable()) {
+                    try {
+                        ns = android.media.audiofx.NoiseSuppressor.create(recorder.getAudioSessionId());
+                        if (ns != null) ns.setEnabled(true);
+                    } catch (RuntimeException ignored) {}
                 }
-                @Override public void onResults(Bundle b) {
-                    if (!current()) return;
-                    interruptionTerminal = true;
-                    if (isExplicitVoiceStop(first(b), spoken)) {
-                        android.util.Log.i("VisionHUD", "Explicit voice stop accepted");
-                        interruptSpeech();
-                    } else {
-                        stopInterruptionCapture();
-                        retryInterruption(session, token, spoken);
+                if (!running) return;
+                recorder.startRecording();
+                if (recorder.getRecordingState() != android.media.AudioRecord.RECORDSTATE_RECORDING) return;
+                short[] frame = new short[FRAME];
+                double[] down = new double[FRAME / 4];
+                int filled = 0, frames = 0, window = 0;
+                double floor = -60.0;
+                while (running) {
+                    int n = recorder.read(frame, filled, FRAME - filled,
+                            android.media.AudioRecord.READ_NON_BLOCKING);
+                    if (n < 0) break;
+                    if (n == 0) { Thread.sleep(8L); continue; }
+                    filled += n;
+                    if (filled < FRAME) continue;
+                    filled = 0;
+                    double db = level(frame, down);
+                    // AEC settling period: estimate remaining playback/noise level.
+                    if (frames++ < 25) {
+                        floor = frames == 1 ? db : 0.90 * floor + 0.10 * db;
+                        continue;
                     }
+                    boolean voiced = db >= Math.max(-43.0, floor + 9.0)
+                            && periodicity(down) >= 0.55;
+                    window = ((window << 1) | (voiced ? 1 : 0)) & 0x7ff;
+                    if (Integer.bitCount(window) >= 8) { found = true; break; }
+                    if (!voiced) floor = Math.max(-75.0, Math.min(-18.0, 0.97 * floor + 0.03 * db));
                 }
-                @Override public void onError(int error) {
-                    if (!current()) return;
-                    interruptionTerminal = true;
-                    stopInterruptionCapture();
-                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                            || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT)
-                        retryInterruption(session, token, spoken);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException failure) {
+                android.util.Log.w("VisionHUD", "AEC/VAD unavailable", failure);
+            } finally {
+                if (recorder != null) {
+                    try { recorder.stop(); } catch (RuntimeException ignored) {}
                 }
-                @Override public void onEvent(int type, Bundle b) {}
-            });
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "de-DE");
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-            intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
-            active.startListening(intent);
-        } catch (RuntimeException error) {
-            stopInterruptionCapture();
-            android.util.Log.w("VisionHUD", "Explicit voice stop unavailable", error);
+                if (ns != null) try { ns.release(); } catch (RuntimeException ignored) {}
+                if (aec != null) try { aec.release(); } catch (RuntimeException ignored) {}
+                if (recorder != null) try { recorder.release(); } catch (RuntimeException ignored) {}
+            }
+            if (found && running) detected.run();
+        }
+
+        private static double level(short[] pcm, double[] down) {
+            double mean = 0;
+            for (int i = 0; i < down.length; i++) {
+                int j = i * 4;
+                down[i] = (pcm[j] + pcm[j+1] + pcm[j+2] + pcm[j+3]) / 4.0;
+                mean += down[i];
+            }
+            mean /= down.length;
+            double power = 0;
+            for (int i = 0; i < down.length; i++) {
+                down[i] -= mean;
+                power += down[i] * down[i];
+            }
+            return 10.0 * Math.log10(Math.max(1e-10, power / down.length / (32768.0 * 32768.0)));
+        }
+
+        private static double periodicity(double[] signal) {
+            double best = 0;
+            // 4 kHz decimated signal, approximate 80–400 Hz voice pitch.
+            for (int lag = 10; lag <= 50; lag++) {
+                double xy = 0, xx = 0, yy = 0;
+                for (int i = lag; i < signal.length; i++) {
+                    double x = signal[i], y = signal[i - lag];
+                    xy += x * y; xx += x * x; yy += y * y;
+                }
+                if (xx > 0 && yy > 0) best = Math.max(best, xy / Math.sqrt(xx * yy));
+            }
+            return best;
         }
     }
 

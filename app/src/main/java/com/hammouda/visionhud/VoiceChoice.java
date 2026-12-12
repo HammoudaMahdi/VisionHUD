@@ -28,11 +28,11 @@ final class VoiceChoice {
         if (n.matches("sechs|sechste[nrs]?")) return 6;
         return -1;
     }
-    private static final Pattern HOME_WORDS = Pattern.compile("\\b(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|heim)\\b");
-    private static final Pattern WORK_WORDS = Pattern.compile("\\b(?:zur arbeit|zu (?:meiner|unserer) arbeit|auf die arbeit|in die arbeit|zum arbeitsplatz|ins büro|in mein büro)\\b");
+    private static final Pattern HOME_WORDS = Pattern.compile("\\b(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|daheim|heim|zu mir nach hause|zu mir nach haus|zu mir heim|heimwärts)\\b");
+    private static final Pattern WORK_WORDS = Pattern.compile("\\b(?:zur arbeit|zu (?:meiner|unserer) arbeit|auf die arbeit|in die arbeit|zum arbeitsplatz|zu meinem arbeitsplatz|ins büro|in mein büro|zu meinem büro|zur firma|zu meiner firma)\\b");
     // Android Pattern does not support UNICODE_CHARACTER_CLASS. Use explicit
     // Unicode letter classes instead; normalize() already separates words.
-    private static final Pattern NAV_WORDS = Pattern.compile("(?:^| )(?:fahr\\p{L}*|bring\\p{L}*|navigier\\p{L}*|route|navigation|weg|möchte|will|muss|gehen|geh|ziel)(?= |$)");
+    private static final Pattern NAV_WORDS = Pattern.compile("(?:^| )(?:fahr\\p{L}*|bring\\p{L}*|navigier\\p{L}*|leit\\p{L}*|führ\\p{L}*|route|navigation|weg|möchte|will|muss|gehen|geh|ziel)(?= |$)");
     /** Match keywords anywhere in a navigation request, not just fixed sentence forms. */
     static String savedDestination(String value) {
         String n = normalize(value).replaceFirst("^(?:hey|hei|hi) (?:bmw|b m w|beemwe|bemwe) +", "");
@@ -46,8 +46,8 @@ final class VoiceChoice {
         boolean work = WORK_WORDS.matcher(n).find() || n.matches("(?:bitte )?(?:arbeit|arbeitsplatz|büro)(?: bitte)?");
         boolean navigation = NAV_WORDS.matcher(n).find();
         if (navigation) {
-            home |= n.matches(".*\\b(?:hause|zuhause|heim)\\b.*");
-            work |= n.matches(".*\\b(?:arbeit|arbeitsplatz|büro)\\b.*");
+            home |= n.matches(".*\\b(?:hause|zuhause|daheim|heim)\\b.*");
+            work |= n.matches(".*\\b(?:arbeit|arbeitsplatz|büro|firma)\\b.*");
         }
         if (home == work) return null;
         if (navigation || n.matches("(?:bitte |jetzt |direkt |einfach |dann |schnell )*(?:nach (?:hause|haus|zuhause)|zu hause|zuhause|heim|hause|haus|zur arbeit|arbeit|arbeitsplatz|zum arbeitsplatz|ins büro|büro)(?: bitte| jetzt| direkt| zurück| fahren| navigieren| bringen)*"))
